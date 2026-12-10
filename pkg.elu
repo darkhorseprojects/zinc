@@ -1,9 +1,9 @@
 :name    "zinc"
-:version "0.1.0"
+:version "0.2.0"
 :entry   "src/main.elu"
 :deps    [node
   :sqlite [node :git "https://github.com/darkhorseprojects/elu-sqlite"
-                :rev "6a0564cbe52977aed3d7dda62b9bc413bc203215"]
+                :rev "515e63034ccb071ef9462002310916d694c4b781"]
   :pa     [node :git "https://github.com/darkhorseprojects/portable-agents"
-                :rev "32dbcdc16313de005f42684740d63d7217845a9f"]
+                :rev "48f714a1d1e1cd7243d2b4e5bd1ac8829d4b8451"]
 ]

@@ -1,83 +1,100 @@
-# bindings.elu - Capability registry, local grants, and nested PA call dispatch
-[let fs  [import :std :fs]]
-[let sys [import :std :sys]]
+# bindings.elu - Capability registry, local grants, durable effect log, and nested PA call dispatch
+[let fs   [import :std :fs]]
+[let sys  [import :std :sys]]
 [let [:starts-with] [import :std :text]]
-[let [:str :num :bool :null :get :as-str :Value] [import :std :json]]
+[let json [import :std :json]]
+[let [:num :bool :null :get :as-str :stringify :Value] json]
+[let jstr [json :str]]
+[let pa    [import :pkg :pa]]
+[let store [import :file "store.elu"]]
+[let [:Store] store]
 
-[type Grant [node :fs-prefixes [vec text] :allow-proc bool :imports [vec text]]]
+[type Grant [node :fs-prefixes [list text] :allow-proc bool :imports [list text]]]
 [type BRes  [node :ok bool :val Value :err ?text :durable bool]]
 
-[let path-allowed [lambda [prefixes [vec text] path text i u64]
-  [cond
-    [[<= [len prefixes] i] false]
-    [[starts-with path [prefixes i]] true]
-    [else [path-allowed prefixes path [+ i 1]]]]
+[let fail-b [lambda [msg text dur bool]
+  [node :ok false :val [null] :err msg :durable dur]
+  BRes]]
+
+[let path-allowed [lambda [prefixes [list text] path text i u64]
+  [if [>= i [len prefixes]] false
+      [starts-with path [prefixes i]] true
+      [path-allowed prefixes path [+ i 1]]]
   bool]]
 
-[let has-import [lambda [imps [vec text] name text i u64]
-  [cond
-    [[<= [len imps] i] false]
-    [[= [imps i] name] true]
-    [else [has-import imps name [+ i 1]]]]
+[let has-import [lambda [imps [list text] name text i u64]
+  [if [>= i [len imps]] false
+      [= [imps i] name] true
+      [has-import imps name [+ i 1]]]
   bool]]
 
 [let is-effect-op [lambda [op text]
-  [cond
-    [[= op "fs/write"] true]
-    [[= op "fs/remove"] true]
-    [[= op "process/run"] true]
-    [[= op "http/request"] true]
-    [[= op "time/now"] true]
-    [[= op "random/bytes"] true]
-    [[starts-with op "import/"] true]
-    [else false]]
+  [or [= op "fs/write"] [= op "fs/remove"] [= op "process/run"] [= op "http/request"]
+      [= op "time/now"] [= op "random/bytes"] [starts-with op "import/"]]
   bool]]
 
-[let perform [lambda [grant Grant op text args Value call-import [fn [text Value] BRes]]
-  [cond
-    [[= op "time/now"]
-      [let ns [[sys :now-ns]]]
-      [node :ok true :val [num [cast ns f64]] :err nil :durable true]]
-    [[= op "fs/read"]
-      [cond
-        [[let pv [get args "path"]]
-          [cond
-            [[let p [as-str pv]]
-              [if [path-allowed [grant :fs-prefixes] p 0]
-                [node :ok true :val [str [[fs :read] p]] :err nil :durable false]
-                [node :ok false :val [null] :err "fs/read denied by grant" :durable false]]]
-            [else [node :ok false :val [null] :err "fs/read missing path string" :durable false]]]]
-        [else [node :ok false :val [null] :err "fs/read missing path" :durable false]]]]
-    [[= op "fs/write"]
-      [cond
-        [[let pv [get args "path"]]
-          [cond
-            [[let cv [get args "content"]]
-              [cond
-                [[let p [as-str pv]]
-                  [cond
-                    [[let c [as-str cv]]
-                      [if [path-allowed [grant :fs-prefixes] p 0]
-                        [node :ok true :val [bool [[fs :write] p c]] :err nil :durable true]
-                        [node :ok false :val [null] :err "fs/write denied by grant" :durable true]]]
-                    [else [node :ok false :val [null] :err "fs/write content must be string" :durable true]]]]
-                [else [node :ok false :val [null] :err "fs/write path must be string" :durable true]]]]
-            [else [node :ok false :val [null] :err "fs/write missing content" :durable true]]]]
-        [else [node :ok false :val [null] :err "fs/write missing path" :durable true]]]]
-    [[= op "process/run"]
-      [cond
-        [[grant :allow-proc]
-          [cond
-            [[let cv [get args "cmd"]]
-              [if [let c [as-str cv]]
-                [node :ok true :val [num [cast [[sys :proc :run] c] f64]] :err nil :durable true]
-                [node :ok false :val [null] :err "process/run cmd must be string" :durable true]]]
-            [else [node :ok false :val [null] :err "process/run missing cmd" :durable true]]]]
-        [else [node :ok false :val [null] :err "process/run denied by grant" :durable true]]]]
-    [[has-import [grant :imports] op 0]
-      [call-import op args]]
-    [else [node :ok false :val [null] :err "unknown or ungranted binding" :durable false]]]
+# Invoke a host-offered PA capability via reverse-call (negative child id, to: [parent-id, name])
+[let call-pa-import [lambda [child-id i64 parent-id i64 name text args Value]
+  [let f [[pa :call] child-id [node :parent parent-id :name name] args nil]]
+  [try [[pa :write] f] [fail-b "failed writing PA capability call" true]]
+  [let wait [lambda []
+    [let rd [[pa :read]]]
+    [try [not [rd :eof]] [fail-b "EOF waiting for capability reply" true]]
+    [try [let rf [rd :frame]] [fail-b "corrupt frame waiting for capability reply" true]]
+    [match rf
+      [:end e]
+        [if [!= [e :id] child-id] [wait]
+            [let err [e :err]]
+              [fail-b [or [as-str err] [or [stringify err] "capability error"]] true]
+            [node :ok true :val [or [e :val] [null]] :err nil :durable true]]
+      else [wait]]
+    BRes]]
+  [wait]
   BRes]]
 
-:is-effect is-effect-op
-:perform   perform
+[let perform [lambda [grant Grant op text args Value call-import [fn [text Value] BRes]]
+  [let do-fs-read [lambda []
+    [try [let pv [get args "path"]] [fail-b "fs/read missing path" false]]
+    [try [let p [as-str pv]]        [fail-b "fs/read missing path string" false]]
+    [try [path-allowed [grant :fs-prefixes] p 0] [fail-b "fs/read denied by grant" false]]
+    [node :ok true :val [jstr [[fs :read] p]] :err nil :durable false]
+    BRes]]
+  [let do-fs-write [lambda []
+    [try [let pv [get args "path"]]    [fail-b "fs/write missing path" true]]
+    [try [let cv [get args "content"]] [fail-b "fs/write missing content" true]]
+    [try [let p [as-str pv]]           [fail-b "fs/write path must be string" true]]
+    [try [let c [as-str cv]]           [fail-b "fs/write content must be string" true]]
+    [try [path-allowed [grant :fs-prefixes] p 0] [fail-b "fs/write denied by grant" true]]
+    [node :ok true :val [bool [[fs :write] p c]] :err nil :durable true]
+    BRes]]
+  [let do-proc [lambda []
+    [try [grant :allow-proc]       [fail-b "process/run denied by grant" true]]
+    [try [let cv [get args "cmd"]] [fail-b "process/run missing cmd" true]]
+    [try [let c [as-str cv]]       [fail-b "process/run cmd must be string" true]]
+    [node :ok true :val [num [cast [[sys :proc :run] c] f64]] :err nil :durable true]
+    BRes]]
+  [if [= op "time/now"]    [node :ok true :val [num [cast [[sys :now-ns]] f64]] :err nil :durable true]
+      [= op "fs/read"]     [do-fs-read]
+      [= op "fs/write"]    [do-fs-write]
+      [= op "process/run"] [do-proc]
+      [has-import [grant :imports] op 0] [call-import op args]
+      [fail-b "unknown or ungranted binding" false]]
+  BRes]]
+
+# Perform a binding while recording durable effect + receipt events in the store
+[let perform-durable [lambda [st Store parent-id i64 branch-id i64 grant Grant op text args Value call-import [fn [text Value] BRes]]
+  [let edata [str "{\"op\":" [or [stringify [jstr op]] "\"\""] ",\"args\":" [or [stringify args] "{}"] "}"]]
+  [let eid [[store :append] st nil parent-id branch-id nil "effect" nil edata true]]
+  [let res [perform grant op args call-import]]
+  [try [let id eid] res]
+  [let rdata [if [res :ok]
+    [str "{\"status\":\"ok\",\"value\":" [or [stringify [res :val]] "null"] "}"]
+    [str "{\"status\":\"error\",\"error\":" [or [stringify [jstr [or [res :err] "failed"]]] "\"failed\""] "}"]]]
+  [[store :settle] st id branch-id nil rdata nil nil nil]
+  res
+  BRes]]
+
+:is-effect       is-effect-op
+:call-pa-import  call-pa-import
+:perform         perform
+:perform-durable perform-durable

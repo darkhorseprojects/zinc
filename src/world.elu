@@ -1,7 +1,9 @@
 # world.elu - In-process sandboxed Elu worlds via [spawn]/[step]/[view]/[restore]
-[let [:format-int :concat] [import :std :text]]
+[let [:format-int] [import :std :text]]
+[let store [import :file "store.elu"]]
+[let [:Store :WorldR] store]
 
-[type Bytes   [vec u8]]
+[type Bytes   [list u8]]
 [type WorldSt [node :bindings any :rev u64]]
 [type EvalRes [node :ok bool :val any :env ?WorldSt :image ?Bytes :out text :err ?text]]
 [type StepRes [node :status symbol :val any]]
@@ -11,46 +13,70 @@
   Bytes]]
 
 [let load-env [lambda [img Bytes]
-  [cond
-    [[= [len img] 0] [node :bindings [cast nil any] :rev [cast 0 u64]]]
-    [else [restore img WorldSt]]]
+  [if [= [len img] 0] [node :bindings [cast nil any] :rev [cast 0 u64]] [restore img WorldSt]]
   WorldSt]]
 
 [let drive-handle [lambda [h handle quantum u64 max-steps u64]
   [let loop [lambda [n u64]
-    [cond
-      [[<= max-steps n] [node :status :failed :val [cast "step limit exceeded" any]]]
-      [else
-        [let r [step h quantum]]
-        [case [r :status]
-          [:ready [loop [+ n 1]]]
-          [else r]]]]
+    [try [< n max-steps] [node :status :failed :val [cast "step limit exceeded" any]]]
+    [let r [step h quantum]]
+    [match [r :status] :ready [loop [+ n 1]] else r]
     StepRes]]
   [loop 0]
   StepRes]]
+
+[let fail-eval [lambda [msg text]
+  [node :ok false :val [cast nil any] :env nil :image nil :out "" :err msg]
+  EvalRes]]
 
 [let eval-world [lambda [image Bytes code text fuel u64 mem-bytes u64 quantum u64]
   [let env0 [load-env image]]
   [let h [spawn code [node :world-env [cast env0 any]] fuel mem-bytes]]
   [let r [drive-handle h quantum 2048]]
-  [case [r :status]
-    [:done
-      [let v [r :val]]
-      [let next-env [node :bindings v :rev [+ [env0 :rev] 1]]]
-      [let next-img [view next-env]]
-      [node :ok true :val v :env next-env :image next-img :out "" :err nil]]
-    [:failed
-      [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "sandbox execution failed"]]
-    [else
-      [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "unexpected machine status"]]]
+  [match [r :status]
+    :done
+      [[lambda []
+        [let v [r :val]]
+        [let next-env [node :bindings v :rev [+ [env0 :rev] 1]]]
+        [let next-img [view next-env]]
+        [node :ok true :val v :env next-env :image next-img
+          :out [str "ok (rev=" [format-int [cast [next-env :rev] i64]] ")"] :err nil]
+        EvalRes]]
+    :failed [fail-eval "sandbox execution failed"]
+    else    [fail-eval "unexpected machine status"]]
   EvalRes]]
 
 [let describe-world [lambda [name text gen i64 image Bytes]
-  [concat "world=" [concat name [concat " gen=" [concat [format-int gen]
-    [concat " bytes=" [format-int [cast [len image] i64]]]]]]]
+  [let env [load-env image]]
+  [str "world=" name " gen=" [format-int gen] " rev=" [format-int [cast [env :rev] i64]] " bytes=" [format-int [cast [len image] i64]]]
   text]]
 
-:empty-image empty-image
-:load        load-env
-:eval        eval-world
-:describe    describe-world
+[let describe-cached [lambda [st Store w WorldR]
+  [let ckey [str "world-desc:" [w :name] ":" [format-int [w :generation]]]]
+  [if [let cached [[store :cache :get] st ckey]]
+    [cast cached text]
+    [[lambda []
+      [let desc [describe-world [w :name] [w :generation] [w :image]]]
+      [[store :cache :put] st ckey [cast desc Bytes]]
+      desc
+      text]]]
+  text]]
+
+[let eval-and-commit [lambda [st Store wname text code text]
+  [[store :world :init] st wname [empty-image]]
+  [try [let w [[store :world :get] st wname]] [fail-eval "world load failed"]]
+  [let er [eval-world [w :image] code 500000 4194304 10000]]
+  [try [er :ok] er]
+  [try [let next-img [er :image]] er]
+  [if [[store :world :cas] st wname [w :generation] next-img]
+    [node :ok true :val [er :val] :env [er :env] :image next-img
+      :out [describe-world wname [+ [w :generation] 1] next-img] :err nil]
+    [fail-eval "world generation conflict (CAS failed)"]]
+  EvalRes]]
+
+:empty-image     empty-image
+:load            load-env
+:eval            eval-world
+:eval-and-commit eval-and-commit
+:describe        describe-world
+:describe-cached describe-cached

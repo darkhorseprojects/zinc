@@ -1,32 +1,27 @@
-# runtime.elu - Transactional admit/claim/settle, recovery, and next() reducer
-[let sys [import :std :sys]]
-[let [:parse :get :as-str :as-num :as-arr :stringify :Value] [import :std :json]]
-[let [:format-int :concat] [import :std :text]]
-[let store [import :file "store.elu"]]
-[let [:Store] [import :file "store.elu"]]
+# runtime.elu - Transactional admit/claim/settle, recovery, and next() execution loop
+[let sys  [import :std :sys]]
+[let json [import :std :json]]
+[let [:parse :get :as-str :stringify :Value] json]
+[let jstr [json :str]]
+[let store  [import :file "store.elu"]]
+[let [:Store] store]
+[let world  [import :file "world.elu"]]
+[let memory [import :file "memory.elu"]]
+[let model  [import :file "model.elu"]]
+[let [:Prov] model]
 
-[type AdRes [node :ok bool :store text :evidence [vec i64] :work ?i64 :err ?text]]
+[type AdRes   [node :ok bool :store text :branch i64 :evidence [list i64] :work ?i64 :err ?text]]
+[type ExecRes [node :ok bool :answer ?text :code ?text :err ?text]]
 
 [let ensure-identity [lambda [st Store uuid text]
-  [let q "SELECT id, data FROM event WHERE kind='identity' LIMIT 1;"]
-  [cond
-    [[let res [[store :exec] st q]]
-      [cond
-        [[let arr [as-arr res]]
-          [cond
-            [[< 0 [len arr]]
-              [let row [cast [arr 0] Value]]
-              [if [let ds [if [let dv [get row "data"]] [as-str dv] nil]]
-                [if [let parsed [parse ds]]
-                  [if [let sv [get parsed "store"]] [if [let s [as-str sv]] s uuid] uuid]
-                  uuid]
-                uuid]]
-            [else
-              [let data [concat "{\"store\":\"" [concat uuid "\",\"version\":2}"]]]
-              [[store :append] st nil nil nil nil "identity" "identity" data false]
-              uuid]]]
-        [else uuid]]]
-    [else uuid]]
+  [if [let ev [[store :find-by-kind-key] st "identity" "identity"]]
+    [if [let parsed [parse [ev :data]]]
+      [if [let sv [get parsed "store"]] [or [as-str sv] uuid] uuid]
+      uuid]
+    [[lambda []
+      [[store :append] st nil nil nil nil "identity" "identity" [str "{\"store\":\"" uuid "\",\"version\":2}"] false]
+      uuid
+      text]]]
   text]]
 
 [let recover-on-startup [lambda [st Store]
@@ -43,96 +38,115 @@ JOIN event e ON e.id = p.id
 WHERE p.started IS NOT NULL AND e.kind IN ('model','script','effect');
 DELETE FROM pending
 WHERE started IS NOT NULL AND id IN (SELECT id FROM event WHERE kind IN ('model','script','effect'));
+UPDATE pending SET started = NULL
+WHERE started IS NOT NULL AND id IN (SELECT id FROM event WHERE kind = 'inquiry');
 COMMIT;`]
-  [let _ [[store :exec] st sql]]
+  [let _ [[store :exec-ddl] st sql]]
   nil
   void]]
 
 [let resolve-branch [lambda [st Store authority text conversation text]
-  [let bkey [concat authority [concat ":" conversation]]]
-  [let q [concat "SELECT id FROM event WHERE kind='branch' AND key=" [concat [[store :escape] bkey] " LIMIT 1;"]]]
-  [cond
-    [[let res [[store :exec] st q]]
-      [cond
-        [[let arr [as-arr res]]
-          [cond
-            [[< 0 [len arr]]
-              [let row [cast [arr 0] Value]]
-              [if [let iv [get row "id"]] [if [let n [as-num iv]] [cast n i64] 0] 0]]
-            [else
-              [let bdata [concat "{\"authority\":\"" [concat authority [concat "\",\"conversation\":\"" [concat conversation "\"}"]]]]]
-              [if [let id [[store :append] st nil nil nil nil "branch" bkey bdata false]] id 0]]]]
-        [else 0]]]
-    [else 0]]
+  [let bkey [str authority ":" conversation]]
+  [if [let ev [[store :find-by-kind-key] st "branch" bkey]]
+    [ev :id]
+    [or [[store :append] st nil nil nil nil "branch" bkey [str "{\"authority\":\"" authority "\",\"conversation\":\"" conversation "\"}"] false] 0]]
   i64]]
 
 [let find-evidence [lambda [st Store ekey ?text]
-  [cond
-    [[let k ekey]
-      [let q [concat "SELECT id FROM event WHERE kind='evidence' AND key=" [concat [[store :escape] k] " LIMIT 1;"]]]
-      [cond
-        [[let r [[store :exec] st q]]
-          [cond
-            [[let a [as-arr r]]
-              [cond
-                [[< 0 [len a]]
-                  [cond
-                    [[let iv [get [cast [a 0] Value] "id"]]
-                      [if [let num [as-num iv]] [cast num i64] nil]]
-                    [else nil]]]
-                [else nil]]]
-            [else nil]]]
-        [else nil]]]
-    [else nil]]
+  [try [let k ekey]]
+  [try [let ev [[store :find-by-kind-key] st "evidence" k]]]
+  [ev :id]
   ?i64]]
 
-[let admit-batch [lambda [st Store store-id text authority text conversation text evidence [vec any] inquiry ?Value]
+[let admit-batch [lambda [st Store store-id text authority text conversation text evidence [list any] inquiry ?Value]
   [let branch-id [resolve-branch st authority conversation]]
   [let n [len evidence]]
-  [let ev-ids [vec n 0 i64]]
+  [let ev-ids [repeat n 0 i64]]
   [let ins-ev [lambda [i u64 prev ?i64]
-    [cond
-      [[<= n i] prev]
-      [else
-        [let item [cast [evidence i] Value]]
-        [let ekey [if [let kv [get item "key"]] [as-str kv] nil]]
-        [let raw [if [let s [stringify item]] s "{}"]]
-        [let existing [find-evidence st ekey]]
-        [let eid [if [let ex existing] ex
-          [if [let id [[store :append] st prev nil branch-id nil "evidence" ekey raw false]] id 0]]]
-        [put ev-ids i eid]
-        [ins-ev [+ i 1] eid]]]
+    [try [< i n] prev]
+    [let item [cast [evidence i] Value]]
+    [let ekey [if [let kv [get item "key"]] [as-str kv] nil]]
+    [let raw [or [stringify item] "{}"]]
+    [let eid [or [find-evidence st ekey]
+                 [or [[store :append] st prev nil branch-id nil "evidence" ekey raw false] 0]]]
+    [put ev-ids i eid]
+    [ins-ev [+ i 1] eid]
     ?i64]]
-  [let tip0 [[store :branch-tip] st branch-id]]
-  [let tip1 [ins-ev 0 tip0]]
-  [let work-id [cond
-    [[let inq inquiry]
+  [let tip1 [ins-ev 0 [[store :branch-tip] st branch-id]]]
+  [let work-id [if [let inq inquiry]
+    [[lambda []
       [let rkey [if [let rv [get inq "request"]] [as-str rv] nil]]
-      [let idata [if [let s [stringify inq]] s "{}"]]
-      [[store :append] st tip1 nil branch-id tip1 "inquiry" rkey idata true]]
-    [else nil]]]
-  [node :ok true :store store-id :evidence ev-ids :work work-id :err nil]
+      [[store :append] st tip1 nil branch-id tip1 "inquiry" rkey [or [stringify inq] "{}"] true]
+      ?i64]]
+    nil]]
+  [node :ok true :store store-id :branch branch-id :evidence ev-ids :work work-id :err nil]
   AdRes]]
 
 [let next-action [lambda [st Store inquiry-id i64]
-  [let q [concat "SELECT id,kind,data FROM event WHERE parent=" [concat [format-int inquiry-id] " ORDER BY id ASC;"]]]
-  [cond
-    [[let res [[store :exec] st q]]
-      [cond
-        [[let arr [as-arr res]]
-          [if [= [len arr] 0] :need-model :check-children]]
-        [else :wait]]]
-    [else :wait]]
+  [if [= [len [[store :child-events] st inquiry-id]] 0] :need-model :check-children]
   symbol]]
 
 [let claim-inquiry [lambda [st Store id i64 branch i64]
-  [let now [cast [[sys :now-ns]] i64]]
-  [[store :claim] st id now branch]
+  [[store :claim] st id [cast [[sys :now-ns]] i64] branch]
   bool]]
 
 [let settle-inquiry [lambda [st Store id i64 branch i64 outcome-json text]
   [[store :settle] st id branch nil outcome-json nil nil nil]
   ?i64]]
+
+# Execute a claimed inquiry through the bounded model <-> world script loop
+[let execute-inquiry [lambda [st Store prov Prov inquiry-id i64 branch-id i64 world-name text]
+  [try [claim-inquiry st inquiry-id branch-id]
+    [node :ok false :answer nil :code "Busy" :err "Branch already has an active inquiry."]]
+  [[store :world :init] st world-name [[world :empty-image]]]
+  [let finish-ok [lambda [ans text]
+    [let aj [or [stringify [jstr ans]] "\"\""]]
+    [settle-inquiry st inquiry-id branch-id [str "{\"status\":\"done\",\"answer\":" aj "}"]]
+    [node :ok true :answer ans :code nil :err nil]
+    ExecRes]]
+  [let step-loop [lambda [turn u64]
+    [try [< turn 6]
+      [[lambda []
+        [settle-inquiry st inquiry-id branch-id "{\"status\":\"limit\",\"reason\":\"max turns reached\"}"]
+        [node :ok false :answer nil :code "TurnLimit" :err "Inquiry reached maximum turn limit."]
+        ExecRes]]]
+    [let proj [[memory :project] st branch-id 64 24576]]
+    [let wdesc [if [let w [[store :world :get] st world-name]] [[world :describe-cached] st w] "world=default gen=0"]]
+    [let req-json [[model :build-request] prov [proj :text] wdesc]]
+    [let mid [[store :append] st nil inquiry-id branch-id nil "model" nil "{\"status\":\"started\"}" true]]
+    [let mr [[model :infer] prov req-json]]
+    [if [let m-id mid]
+      [let _ [[store :settle] st m-id branch-id nil [if [mr :ok] "{\"status\":\"ok\"}" "{\"status\":\"error\"}"] nil nil nil]]
+      nil]
+    [try [mr :ok]
+      [[lambda []
+        [let code [if [= [mr :stop] "no_model"] "NoModel" "ModelError"]]
+        [let msg  [or [mr :err] "model inference failed"]]
+        [let ej   [or [stringify [jstr msg]] "\"model error\""]]
+        [settle-inquiry st inquiry-id branch-id [str "{\"status\":\"error\",\"code\":\"" code "\",\"error\":" ej "}"]]
+        [node :ok false :answer nil :code code :err msg]
+        ExecRes]]]
+    [let scripts [mr :scripts]]
+    [let sn [len scripts]]
+    [try [> sn 0] [finish-ok [or [mr :answer] "(empty model response)"]]]
+    [let run-scripts [lambda [si u64 want-cont bool]
+      [try [< si sn] want-cont]
+      [let sc [scripts si]]
+      [let cj [or [stringify [jstr [sc :code]]] "\"\""]]
+      [let sid [[store :append] st nil inquiry-id branch-id nil "script" nil [str "{\"code\":" cj "}"] true]]
+      [let er [[world :eval-and-commit] st world-name [sc :code]]]
+      [let out-s [if [er :ok] [er :out] [or [er :err] "script failed"]]]
+      [let oj [or [stringify [jstr out-s]] "\"\""]]
+      [if [let s-id sid]
+        [let _ [[store :settle] st s-id branch-id nil [str "{\"status\":\"" [if [er :ok] "ok" "error"] "\",\"output\":" oj "}"] nil nil nil]]
+        nil]
+      [run-scripts [+ si 1] [or [sc :cont] want-cont]]
+      bool]]
+    [try [not [run-scripts 0 false]] [step-loop [+ turn 1]]]
+    [if [let ans [mr :answer]] [finish-ok ans] [step-loop [+ turn 1]]]
+    ExecRes]]
+  [step-loop 0]
+  ExecRes]]
 
 :ensure-identity ensure-identity
 :recover         recover-on-startup
@@ -141,3 +155,4 @@ COMMIT;`]
 :next            next-action
 :claim           claim-inquiry
 :settle          settle-inquiry
+:execute-inquiry execute-inquiry
