@@ -8,8 +8,6 @@
 [type Budget [node :window u64 :fraction f64 :fixed u64 :reserve u64]]
 [let math  [import :std :math]]
 [let bytes [import :std :bytes]]
-[let json  [import :std :json]]
-[let text  [import :std :text]]
 
 
 [let EMBED-DIM      [cast 256 u64]]

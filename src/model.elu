@@ -1,41 +1,28 @@
-# model.elu - Provider adapter (Chat Completions + Responses APIs, local HTTP + curl HTTPS) (Elu 18c5361+)
-[type Bytes   [vec u8]]
-[type Entry   [node :key text :val any]]
-[type JVal    [node :kind symbol :bool bool :num f64 :str text :arr [vec any] :obj [vec Entry]]]
+# model.elu - Provider adapter (Chat Completions + Responses APIs, local HTTP + curl HTTPS)
+[let fs   [import :std :fs]]
+[let sys  [import :std :sys]]
+[let http [import :std :http]]
+[let [:parse :get :at :as-str :as-arr :as-bool :Value] [import :std :json]]
+[let [:concat] [import :std :text]]
+
 [type Prov    [node :url text :api text :model text :key-env text :tmp-dir text]]
 [type Script  [node :code text :cont bool]]
 [type NormRes [node :ok bool :answer ?text :scripts [vec Script] :stop text :err ?text]]
-[let fs    [import :std :fs]]
-[let sys   [import :std :sys]]
-[let http  [import :std :http]]
-[let json  [import :std :json]]
-[let bytes [import :std :bytes]]
-[let text  [import :std :text]]
-
-
-[let b-concat [bytes :concat]]
-[let cat-text [lambda [a text b text] [cast [b-concat [cast a Bytes] [cast b Bytes]] text] text]]
-[let j-parse  [json :parse]]
-[let j-get    [json :get]]
-[let j-at     [json :at]]
-[let j-as-str [json :as-str]]
-[let j-as-arr [json :as-arr]]
-[let j-as-bool [json :as-bool]]
 
 [let elu-tool-schema [lambda []
   `{"type":"function","function":{"name":"elu","description":"Evaluate Elu code in the persistent world","parameters":{"type":"object","properties":{"code":{"type":"string"},"continue":{"type":"boolean"}},"required":["code"]}}}`
   text]]
 
 [let http-post-curl [lambda [url text api-key text body text tmp-dir text]
-  [let req-path [cat-text tmp-dir "/m_req.json"]]
-  [let res-path [cat-text tmp-dir "/m_res.json"]]
+  [let req-path [concat tmp-dir "/m_req.json"]]
+  [let res-path [concat tmp-dir "/m_res.json"]]
   [[fs :write] req-path body]
   [let auth [if [< 0 [len api-key]]
-    [cat-text " -H 'Authorization: Bearer " [cat-text api-key "'"]]
+    [concat " -H 'Authorization: Bearer " [concat api-key "'"]]
     ""]]
-  [let cmd [cat-text "curl -sS --no-buffer -X POST -H 'Content-Type: application/json'"
-    [cat-text auth
-    [cat-text " --data-binary @" [cat-text req-path [cat-text " -o " [cat-text res-path [cat-text " '" [cat-text url "'"]]]]]]]]]
+  [let cmd [concat "curl -sS --no-buffer -X POST -H 'Content-Type: application/json'"
+    [concat auth
+    [concat " --data-binary @" [concat req-path [concat " -o " [concat res-path [concat " '" [concat url "'"]]]]]]]]]
   [let rc [[sys :proc :run] cmd]]
   [[fs :remove] req-path]
   [let out [if [= rc 0] [[fs :read] res-path] ""]]
@@ -52,18 +39,18 @@
         [let trimmed [vec count [node :code "" :cont false] Script]]
         [if [< 0 count] [copy trimmed 0 out 0 count] trimmed]]
       [else
-        [let tc [cast [tcs i] JVal]]
-        [let fn-obj [j-get tc "function"]]
+        [let tc [cast [tcs i] Value]]
+        [let fn-obj [get tc "function"]]
         [let arg-s [cond
           [[let fo fn-obj]
-            [if [let av [j-get fo "arguments"]] [j-as-str av] nil]]
+            [if [let av [get fo "arguments"]] [as-str av] nil]]
           [else nil]]]
         [cond
           [[let raw arg-s]
             [cond
-              [[let parsed [j-parse raw]]
-                [let code [if [let cv [j-get parsed "code"]] [if [let cs [j-as-str cv]] cs ""] ""]]
-                [let cont [if [let bv [j-get parsed "continue"]] [if [let b [j-as-bool bv]] b false] false]]
+              [[let parsed [parse raw]]
+                [let code [if [let cv [get parsed "code"]] [if [let cs [as-str cv]] cs ""] ""]]
+                [let cont [if [let bv [get parsed "continue"]] [if [let b [as-bool bv]] b false] false]]
                 [put out count [node :code code :cont cont]]
                 [loop [+ i 1] [+ count 1]]]
               [else [loop [+ i 1] count]]]]
@@ -72,19 +59,19 @@
   [loop 0 0]
   [vec Script]]]
 
-[let normalize-chat [lambda [root JVal]
+[let normalize-chat [lambda [root Value]
   [let empty-scripts [vec 0 [node :code "" :cont false] Script]]
   [cond
-    [[let choices [j-get root "choices"]]
+    [[let choices [get root "choices"]]
       [cond
-        [[let c0 [j-at choices 0]]
-          [let stop [if [let fr [j-get c0 "finish_reason"]] [if [let s [j-as-str fr]] s "stop"] "stop"]]
+        [[let c0 [at choices 0]]
+          [let stop [if [let fr [get c0 "finish_reason"]] [if [let s [as-str fr]] s "stop"] "stop"]]
           [cond
-            [[let msg [j-get c0 "message"]]
-              [let answer [if [let cv [j-get msg "content"]] [j-as-str cv] nil]]
+            [[let msg [get c0 "message"]]
+              [let answer [if [let cv [get msg "content"]] [as-str cv] nil]]
               [let scripts [cond
-                [[let tcv [j-get msg "tool_calls"]]
-                  [if [let arr [j-as-arr tcv]] [parse-tool-calls arr] empty-scripts]]
+                [[let tcv [get msg "tool_calls"]]
+                  [if [let arr [as-arr tcv]] [parse-tool-calls arr] empty-scripts]]
                 [else empty-scripts]]]
               [node :ok true :answer answer :scripts scripts :stop stop :err nil]]
             [else [node :ok false :answer nil :scripts empty-scripts :stop "error" :err "missing message in choice"]]]]
@@ -98,7 +85,7 @@
   [cond
     [[let raw [http-post-curl [prov :url] key prepared-json [prov :tmp-dir]]]
       [cond
-        [[let parsed [j-parse raw]] [normalize-chat parsed]]
+        [[let parsed [parse raw]] [normalize-chat parsed]]
         [else [node :ok false :answer nil :scripts empty-scripts :stop "error" :err "invalid model JSON response"]]]]
     [else [node :ok false :answer nil :scripts empty-scripts :stop "error" :err "model HTTP request failed"]]]
   NormRes]]

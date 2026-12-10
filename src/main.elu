@@ -1,27 +1,17 @@
 # main.elu - Zinc entrypoint serving Portable Agents over stdio
-[let sys      [import :std :sys]]
-[let json     [import :std :json]]
-[let [:concat :hex] [import :std :bytes]]
-[let crypto   [import :std :crypto]]
-[let pa       [import :file "../portable-agents/pa.elu"]]
-[let store    [import :file "src/store.elu"]]
-[let runtime  [import :file "src/runtime.elu"]]
-[let world    [import :file "src/world.elu"]]
-[let bindings [import :file "src/bindings.elu"]]
-[let memory   [import :file "src/memory.elu"]]
-[let model    [import :file "src/model.elu"]]
+[let sys [import :std :sys]]
+[let [:str :num :bool :arr :obj :get :as-str :as-arr :stringify :Value :Entry] [import :std :json]]
+[let [:hex] [import :std :bytes]]
+[let [:concat] [import :std :text]]
+[let crypto  [import :std :crypto]]
+[let pa      [import :pa]]
+[let [:Frame :Asm] [import :pa]]
+[let store   [import :file "store.elu"]]
+[let [:Store] [import :file "store.elu"]]
+[let runtime [import :file "runtime.elu"]]
+[let world   [import :file "world.elu"]]
 
-[type Bytes  [vec u8]]
-[type Entry  [node :key text :val any]]
-[type JVal   [node :kind symbol :bool bool :num f64 :str text :arr [vec any] :obj [vec Entry]]]
-[type Target [node :parent i64 :name text]]
-[type Frame  [node :type symbol :id i64 :to ?Target :val ?JVal :imports ?JVal :item ?text :media ?JVal :data ?text :more bool :err ?text]]
-[type Part   [node :call i64 :item text :media JVal :buf Bytes]]
-[type Asm    [node :parts [vec Part] :total u64 :max-item u64 :max-total u64]]
-[type Store  [node :db i64 :base ?text]]
-
-[let [:str :num :bool :arr :obj :get :as-str :as-arr :stringify] json]
-[let cat [lambda [a text b text] [cast [concat [cast a Bytes] [cast b Bytes]] text] text]]
+[type Bytes [vec u8]]
 
 [let find-flag [lambda [args [vec text] flag text def text i u64]
   [cond
@@ -30,7 +20,7 @@
     [else [find-flag args flag def [+ i 1]]]]
   text]]
 
-[let mk-entry [lambda [k text v JVal] [node :key k :val [cast v any]] Entry]]
+[let mk-entry [lambda [k text v Value] [node :key k :val [cast v any]] Entry]]
 
 [let emit-accepted [lambda [call-id i64 store-id text ev-ids [vec i64] work-id ?i64 durable bool]
   [let n [len ev-ids]]
@@ -69,7 +59,7 @@
   [send 0]
   void]]
 
-[let send-end [lambda [call-id i64 val ?JVal err ?text]
+[let send-end [lambda [call-id i64 val ?Value err ?text]
   [let _ [[pa :write] [node :type :end :id call-id :to nil :val val :imports nil :item nil :media nil :data nil :more false :err err]]]
   nil
   void]]
@@ -94,8 +84,7 @@
           [[store :world :init] st wname [[world :empty-image]]]
           [cond
             [[let w [[store :world :get] st wname]]
-              [let noop [lambda [op text a any] [cast nil any] any]]
-              [let er [[world :eval] [w :image] code [cast 500000 u64] [cast 4194304 u64] [cast 10000 u64] noop]]
+              [let er [[world :eval] [w :image] code [cast 500000 u64] [cast 4194304 u64] [cast 10000 u64]]]
               [if [er :ok]
                 [emit-text cid "world-out" "ok" nil]
                 [emit-text cid "world-err" [if [let e [er :err]] e "eval failed"] nil]]
@@ -103,7 +92,7 @@
                 [send-end cid [bool true] nil]
                 [send-end cid nil [if [let e [er :err]] e "eval failed"]]]]
             [else [send-end cid nil "world load failed"]]]]
-        [else [send-end cid nil [cat "unknown op: " op]]]]]
+        [else [send-end cid nil [concat "unknown op: " op]]]]]
     [else [send-end cid nil "missing call value"]]]
   void]]
 

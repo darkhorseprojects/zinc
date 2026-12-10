@@ -1,15 +1,10 @@
 # world.elu - In-process sandboxed Elu worlds via [spawn]/[step]/[view]/[restore]
+[let [:format-int :concat] [import :std :text]]
+
 [type Bytes   [vec u8]]
 [type WorldSt [node :bindings any :rev u64]]
-[type EffReq  [node :op text :args any :cont [fn [any] any] :env WorldSt :out text]]
 [type EvalRes [node :ok bool :val any :env ?WorldSt :image ?Bytes :out text :err ?text]]
 [type StepRes [node :status symbol :val any]]
-[let bytes [import :std :bytes]]
-[let text  [import :std :text]]
-
-
-[let b-concat [bytes :concat]]
-[let cat-text [lambda [a text b text] [cast [b-concat [cast a Bytes] [cast b Bytes]] text] text]]
 
 [let empty-image [lambda []
   [view [node :bindings [cast nil any] :rev [cast 0 u64]]]
@@ -20,19 +15,6 @@
     [[= [len img] 0] [node :bindings [cast nil any] :rev [cast 0 u64]]]
     [else [restore img WorldSt]]]
   WorldSt]]
-
-[let wrap-script [lambda [code text]
-  [cat-text
-    `# Zinc sandbox prelude (0 ambient grants)
-[let eff [lambda [op text args any cont [fn [any] any]]
-  [node :tag :effect :op op :args args :cont cont :env world-env :out ""]
-  any]]
-[let __res [begin-eval]]
-`
-    [cat-text
-      "[let __user [lambda [world-env any]\n"
-      [cat-text code "\nany]]\n[__user world-env]"]]]
-  text]]
 
 [let drive-handle [lambda [h handle quantum u64 max-steps u64]
   [let loop [lambda [n u64]
@@ -47,32 +29,25 @@
   [loop 0]
   StepRes]]
 
-[let eval-world [lambda [image Bytes code text fuel u64 mem-bytes u64 quantum u64 perform [fn [text any] any]]
+[let eval-world [lambda [image Bytes code text fuel u64 mem-bytes u64 quantum u64]
   [let env0 [load-env image]]
-  [let trampoline [lambda [cur-code text cur-env WorldSt depth u64]
-    [cond
-      [[<= 64 depth]
-        [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "effect trampoline depth exceeded"]]
-      [else
-        [let h [spawn cur-code [node :world-env [cast cur-env any]] fuel mem-bytes]]
-        [let r [drive-handle h quantum 2048]]
-        [case [r :status]
-          [:done
-            [let v [r :val]]
-            [let next-env [node :bindings v :rev [+ [cur-env :rev] 1]]]
-            [let next-img [view next-env]]
-            [node :ok true :val v :env next-env :image next-img :out "" :err nil]]
-          [:failed
-            [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "sandbox execution failed"]]
-          [else
-            [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "unexpected machine status"]]]]]
-    EvalRes]]
-  [trampoline code env0 0]
+  [let h [spawn code [node :world-env [cast env0 any]] fuel mem-bytes]]
+  [let r [drive-handle h quantum 2048]]
+  [case [r :status]
+    [:done
+      [let v [r :val]]
+      [let next-env [node :bindings v :rev [+ [env0 :rev] 1]]]
+      [let next-img [view next-env]]
+      [node :ok true :val v :env next-env :image next-img :out "" :err nil]]
+    [:failed
+      [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "sandbox execution failed"]]
+    [else
+      [node :ok false :val [cast nil any] :env nil :image nil :out "" :err "unexpected machine status"]]]
   EvalRes]]
 
 [let describe-world [lambda [name text gen i64 image Bytes]
-  [cat-text "world=" [cat-text name [cat-text " gen=" [cat-text [[text :format-int] gen]
-    [cat-text " bytes=" [[text :format-int] [cast [len image] i64]]]]]]]
+  [concat "world=" [concat name [concat " gen=" [concat [format-int gen]
+    [concat " bytes=" [format-int [cast [len image] i64]]]]]]]
   text]]
 
 :empty-image empty-image
