@@ -1,0 +1,190 @@
+# memory.elu - Canonical ancestry ranges, binary forest, and SIMD duplex episodic recall (Elu 18c5361+)
+[type Bytes  [vec u8]]
+[type VecF   [vec f64]]
+[type Range  [node :first i64 :last i64]]
+[type Page   [node :event i64 :start u64 :end u64 :text text]]
+[type EpPair [node :id i64 :x VecF :y VecF]]
+[type Scored [node :id i64 :score f64]]
+[type Budget [node :window u64 :fraction f64 :fixed u64 :reserve u64]]
+[let math  [import :std :math]]
+[let bytes [import :std :bytes]]
+[let json  [import :std :json]]
+[let text  [import :std :text]]
+
+
+[let EMBED-DIM      [cast 256 u64]]
+[let FACTOR-DIM     [cast 512 u64]]
+[let PAGE-BYTES     [cast 4096 u64]]
+[let SEG-BYTES      [cast 2048 u64]]
+[let LAMBDA-DECAY   0.7071067811865475]
+[let SQRT-07        0.8366600265340756]
+[let SQRT-03        0.5477225575051661]
+
+[let m-dot   [math  :dot]]
+[let m-scale [math  :scale]]
+[let m-sqrt  [math  :sqrt]]
+[let m-floor [math  :floor]]
+[let b-slice [bytes :slice]]
+
+[let compute-budget [lambda [b Budget]
+  [let frac-b [cast [m-floor [* [b :fraction] [cast [b :window] f64]]] u64]]
+  [let used [+ [b :fixed] [b :reserve]]]
+  [let rem [if [< used [b :window]] [- [b :window] used] [cast 0 u64]]]
+  [if [< frac-b rem] frac-b rem]
+  u64]]
+
+[let norm-vec [lambda [v VecF]
+  [let n [m-sqrt [m-dot v v]]]
+  [if [< 1e-12 n] [m-scale v [/ 1.0 n]] v]
+  VecF]]
+
+[let utf8-safe-cut [lambda [raw Bytes start u64 max-len u64]
+  [let total [len raw]]
+  [let lim [if [< [+ start max-len] total] [+ start max-len] total]]
+  [let back [lambda [p u64]
+    [cond
+      [[<= p start] lim]
+      [[= [band [raw p] [cast 0xC0 u8]] [cast 0x80 u8]] [back [- p 1]]]
+      [else p]]
+    u64]]
+  [if [= lim total] total [back lim]]
+  u64]]
+
+[let split-pages [lambda [event-id i64 content text max-bytes u64]
+  [let raw [cast content Bytes]]
+  [let total [len raw]]
+  [let count-loop [lambda [off u64 c u64]
+    [cond
+      [[<= total off] c]
+      [else [count-loop [utf8-safe-cut raw off max-bytes] [+ c 1]]]]
+    u64]]
+  [let n [if [= total 0] [cast 1 u64] [count-loop 0 0]]]
+  [let out [vec n [node :event event-id :start [cast 0 u64] :end [cast 0 u64] :text ""] Page]]
+  [let fill [lambda [i u64 off u64]
+    [cond
+      [[<= n i] out]
+      [else
+        [let end [utf8-safe-cut raw off max-bytes]]
+        [let seg [cast [b-slice raw off end] text]]
+        [put out i [node :event event-id :start off :end end :text seg]]
+        [fill [+ i 1] end]]]
+    [vec Page]]]
+  [if [= total 0] out [fill 0 0]]
+  [vec Page]]]
+
+[let compose-trace [lambda [t-a VecF t-b VecF n-b u64]
+  [let decay [lambda [k u64 acc f64]
+    [cond [[= k 0] acc] [else [decay [- k 1] [* acc LAMBDA-DECAY]]]]
+    f64]]
+  [let w [decay n-b 1.0]]
+  [let scaled [m-scale t-a w]]
+  [+ [vec [len t-b] 0.0 f64] scaled t-b]
+  VecF]]
+
+[let concat-vec [lambda [a VecF b VecF]
+  [let na [len a]]
+  [let nb [len b]]
+  [let out [vec [+ na nb] 0.0 f64]]
+  [copy out 0 a 0 na]
+  [copy out na b 0 nb]
+  out
+  VecF]]
+
+[let make-cue [lambda [e-cue VecF e-ctx VecF]
+  [norm-vec [concat-vec [m-scale e-cue SQRT-07] [m-scale e-ctx SQRT-03]]]
+  VecF]]
+
+[let make-outcome [lambda [e-traj VecF e-term VecF]
+  [norm-vec [concat-vec e-traj e-term]]
+  VecF]]
+
+# Matrix-free duplex cross-covariance scoring:
+#   p = C (q - x_bar),  r = C^T p
+#   s_i = q^T x_i + p_hat^T (y_i - y_bar) + r_hat^T (x_i - x_bar)
+[let score-episodes [lambda [q VecF eps [vec EpPair]]
+  [let n [len eps]]
+  [let out [vec n [node :id 0 :score 0.0] Scored]]
+  [cond
+    [[= n 0] out]
+    [else
+      [let d [len q]]
+      [let inv-n [/ 1.0 [cast n f64]]]
+      [let x-sum [vec d 0.0 f64]]
+      [let y-sum [vec d 0.0 f64]]
+      [let mean-loop [lambda [i u64]
+        [cond
+          [[<= n i] nil]
+          [else
+            [let ep [eps i]]
+            [+ x-sum x-sum [ep :x]]
+            [+ y-sum y-sum [ep :y]]
+            [mean-loop [+ i 1]]]]
+        void]]
+      [mean-loop 0]
+      [let x-bar [m-scale x-sum inv-n]]
+      [let y-bar [m-scale y-sum inv-n]]
+      [let dq [- [vec d 0.0 f64] q x-bar]]
+
+      # p = (1/n) sum_i (y_i - y_bar) ((x_i - x_bar)^T dq)
+      [let p-acc [vec d 0.0 f64]]
+      [let tmp [vec d 0.0 f64]]
+      [let p-loop [lambda [i u64]
+        [cond
+          [[<= n i] nil]
+          [else
+            [let ep [eps i]]
+            [- tmp [ep :x] x-bar]
+            [let alpha [m-dot tmp dq]]
+            [- tmp [ep :y] y-bar]
+            [+ p-acc p-acc [m-scale tmp alpha]]
+            [p-loop [+ i 1]]]]
+        void]]
+      [p-loop 0]
+      [let p [m-scale p-acc inv-n]]
+
+      # r = (1/n) sum_i (x_i - x_bar) ((y_i - y_bar)^T p)
+      [let r-acc [vec d 0.0 f64]]
+      [let r-loop [lambda [i u64]
+        [cond
+          [[<= n i] nil]
+          [else
+            [let ep [eps i]]
+            [- tmp [ep :y] y-bar]
+            [let beta [m-dot tmp p]]
+            [- tmp [ep :x] x-bar]
+            [+ r-acc r-acc [m-scale tmp beta]]
+            [r-loop [+ i 1]]]]
+        void]]
+      [r-loop 0]
+      [let r [m-scale r-acc inv-n]]
+
+      [let p-hat [norm-vec p]]
+      [let r-hat [norm-vec r]]
+
+      [let s-loop [lambda [i u64]
+        [cond
+          [[<= n i] out]
+          [else
+            [let ep [eps i]]
+            [let s1 [m-dot q [ep :x]]]
+            [- tmp [ep :y] y-bar]
+            [let s2 [m-dot p-hat tmp]]
+            [- tmp [ep :x] x-bar]
+            [let s3 [m-dot r-hat tmp]]
+            [put out i [node :id [ep :id] :score [+ [+ s1 s2] s3]]]
+            [s-loop [+ i 1]]]]
+        [vec Scored]]]
+      [s-loop 0]]]
+  [vec Scored]]]
+
+:embed-dim      EMBED-DIM
+:factor-dim     FACTOR-DIM
+:page-bytes     PAGE-BYTES
+:seg-bytes      SEG-BYTES
+:budget         compute-budget
+:norm           norm-vec
+:split-pages    split-pages
+:compose-trace  compose-trace
+:make-cue       make-cue
+:make-outcome   make-outcome
+:score-episodes score-episodes

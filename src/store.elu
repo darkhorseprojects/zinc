@@ -1,0 +1,181 @@
+# store.elu - Native in-process SQLite transactional store over elu-sqlite
+[let fs   [import :std :fs]]
+[let json [import :std :json]]
+[let [:concat :hex] [import :std :bytes]]
+[let [:format-int] [import :std :text]]
+[let sql  [import :file "../elu-sqlite/sqlite.elu"]]
+
+[type Bytes  [vec u8]]
+[type Entry  [node :key text :val any]]
+[type JVal   [node :kind symbol :bool bool :num f64 :str text :arr [vec any] :obj [vec Entry]]]
+[type Store  [node :db i64 :base ?text]]
+[type EvRow  [node :id i64 :previous ?i64 :parent ?i64 :branch ?i64 :memory ?i64 :kind text :key ?text :data text]]
+[type WorldR [node :name text :generation i64 :image Bytes]]
+
+[let cat [lambda [a text b text] [cast [concat [cast a Bytes] [cast b Bytes]] text] text]]
+[let [:get :as-str :as-num :as-arr] json]
+[let [:escape :blob] sql]
+
+[let opt-int  [lambda [v ?i64] [if [let n v] [format-int n] "NULL"] text]]
+[let opt-text [lambda [v ?text] [if [let s v] [escape s] "NULL"] text]]
+
+[let parse-opt-i64 [lambda [row JVal k text]
+  [cond [[let v [get row k]] [if [let n [as-num v]] [cast n i64] nil]] [else nil]]
+  ?i64]]
+
+[let parse-opt-str [lambda [row JVal k text]
+  [cond [[let v [get row k]] [as-str v]] [else nil]]
+  ?text]]
+
+[let row-to-event [lambda [row JVal]
+  [node
+    :id       [if [let n [parse-opt-i64 row "id"]] n 0]
+    :previous [parse-opt-i64 row "previous"]
+    :parent   [parse-opt-i64 row "parent"]
+    :branch   [parse-opt-i64 row "branch"]
+    :memory   [parse-opt-i64 row "memory"]
+    :kind     [if [let s [parse-opt-str row "kind"]] s ""]
+    :key      [parse-opt-str row "key"]
+    :data     [if [let s [parse-opt-str row "data"]] s "{}"]]
+  EvRow]]
+
+:escape escape
+
+:open [lambda [db-path text base ?text schema-path text]
+  [let db [[sql :open] db-path]]
+  [let _ [[sql :exec] db [[fs :read] schema-path]]]
+  [cond
+    [[let b base]
+      [let _ [[sql :exec] db [cat "ATTACH DATABASE 'file:" [cat b "?mode=ro' AS base;"]]]]
+      nil]
+    [else nil]]
+  [node :db db :base base]
+  Store]
+
+:exec [lambda [st Store q text]
+  [[sql :query] [st :db] q]
+  ?JVal]
+
+:get-event [lambda [st Store id i64]
+  [cond
+    [[let res [exec st [cat "SELECT id,previous,parent,branch,memory,kind,key,data FROM event WHERE id=" [cat [format-int id] ";"]]]]
+      [cond
+        [[let arr [as-arr res]]
+          [if [< 0 [len arr]] [row-to-event [cast [arr 0] JVal]] nil]]
+        [else nil]]]
+    [else nil]]
+  ?EvRow]
+
+:branch-tip [lambda [st Store branch-id i64]
+  [cond
+    [[let res [exec st [cat "SELECT id FROM event WHERE branch=" [cat [format-int branch-id] " ORDER BY id DESC LIMIT 1;"]]]]
+      [cond
+        [[let arr [as-arr res]]
+          [if [< 0 [len arr]] [parse-opt-i64 [cast [arr 0] JVal] "id"] nil]]
+        [else nil]]]
+    [else nil]]
+  ?i64]
+
+:append [lambda [st Store prev ?i64 parent ?i64 branch ?i64 mem ?i64 kind text key ?text data text is-pending bool]
+  [let ins [cat
+    "BEGIN IMMEDIATE;\nINSERT INTO event(previous,parent,branch,memory,kind,key,data) VALUES("
+    [cat [opt-int prev] [cat "," [cat [opt-int parent] [cat "," [cat [opt-int branch] [cat "," [cat [opt-int mem]
+    [cat "," [cat [escape kind] [cat "," [cat [opt-text key] [cat "," [cat [escape data] ");\n"]]]]]]]]]]]]]]]
+  [let pend [if is-pending "INSERT INTO pending(id,started) VALUES(last_insert_rowid(), NULL);\n" ""]]
+  [let q [cat ins [cat pend "SELECT last_insert_rowid() AS id;\nCOMMIT;"]]]
+  [cond
+    [[let res [exec st q]]
+      [cond
+        [[let arr [as-arr res]]
+          [if [< 0 [len arr]] [parse-opt-i64 [cast [arr 0] JVal] "id"] nil]]
+        [else nil]]]
+    [else nil]]
+  ?i64]
+
+:claim [lambda [st Store id i64 now i64 enforce-branch ?i64]
+  [let guard [if [let b enforce-branch]
+    [cat " AND NOT EXISTS (SELECT 1 FROM pending p JOIN event e ON e.id=p.id WHERE e.kind='inquiry' AND e.branch="
+      [cat [format-int b] " AND p.started IS NOT NULL)"]]
+    ""]]
+  [let q [cat "BEGIN IMMEDIATE;\nUPDATE pending SET started="
+    [cat [format-int now] [cat " WHERE id=" [cat [format-int id]
+    [cat " AND started IS NULL" [cat guard ";\nSELECT changes() AS n;\nCOMMIT;"]]]]]]]
+  [cond
+    [[let res [exec st q]]
+      [cond
+        [[let arr [as-arr res]]
+          [if [< 0 [len arr]]
+            [if [let n [parse-opt-i64 [cast [arr 0] JVal] "n"]] [= n 1] false]
+            false]]
+        [else false]]]
+    [else false]]
+  bool]
+
+:settle [lambda [st Store id i64 branch ?i64 mem ?i64 receipt-data text world-name ?text world-gen ?i64 world-img ?Bytes]
+  [let wsql [cond
+    [[let wn world-name]
+      [cond
+        [[let wg world-gen]
+          [cond
+            [[let wi world-img]
+              [cat "UPDATE world SET generation=generation+1, image="
+                [cat [blob wi] [cat " WHERE name=" [cat [escape wn] [cat " AND generation=" [cat [format-int wg] ";\n"]]]]]]]
+            [else ""]]]
+        [else ""]]]
+    [else ""]]]
+  [let q [cat "BEGIN IMMEDIATE;\n" [cat wsql
+    [cat "INSERT INTO event(previous,parent,branch,memory,kind,key,data) VALUES(NULL,"
+    [cat [format-int id] [cat "," [cat [opt-int branch] [cat "," [cat [opt-int mem]
+    [cat ",'receipt',NULL," [cat [escape receipt-data]
+    [cat ");\nDELETE FROM pending WHERE id=" [cat [format-int id] ";\nSELECT last_insert_rowid() AS id;\nCOMMIT;"]]]]]]]]]]]]]
+  [cond
+    [[let res [exec st q]]
+      [cond
+        [[let arr [as-arr res]]
+          [if [< 0 [len arr]] [parse-opt-i64 [cast [arr 0] JVal] "id"] nil]]
+        [else nil]]]
+    [else nil]]
+  ?i64]
+
+:world [node
+  :get [lambda [st Store name text]
+    [cond
+      [[let res [exec st [cat "SELECT name,generation,hex(image) AS image_hex FROM world WHERE name=" [cat [escape name] ";"]]]]
+        [cond
+          [[let arr [as-arr res]]
+            [cond
+              [[< 0 [len arr]]
+                [let r [cast [arr 0] JVal]]
+                [let gen [if [let g [parse-opt-i64 r "generation"]] g 0]]
+                [let hx  [if [let h [parse-opt-str r "image_hex"]] h ""]]
+                [let img [if [let b [[hex :decode] [cast hx Bytes]]] b [vec 0 0 u8]]]
+                [node :name name :generation gen :image img]]
+              [else nil]]]
+          [else nil]]]
+      [else nil]]
+    ?WorldR]
+  :init [lambda [st Store name text img Bytes]
+    [let _ [[sql :exec] [st :db] [cat "INSERT OR IGNORE INTO world(name,generation,image) VALUES("
+      [cat [escape name] [cat ",0," [cat [blob img] ");"]]]]]]
+    nil
+    void]]
+
+:cache [node
+  :get [lambda [st Store key text]
+    [cond
+      [[let res [exec st [cat "SELECT hex(value) AS vhex FROM cache WHERE key=" [cat [escape key] ";"]]]]
+        [cond
+          [[let arr [as-arr res]]
+            [if [< 0 [len arr]]
+              [if [let hx [parse-opt-str [cast [arr 0] JVal] "vhex"]]
+                [[hex :decode] [cast hx Bytes]]
+                nil]
+              nil]]
+          [else nil]]]
+      [else nil]]
+    ?Bytes]
+  :put [lambda [st Store key text val Bytes]
+    [let _ [[sql :exec] [st :db] [cat "INSERT OR REPLACE INTO cache(key,value) VALUES("
+      [cat [escape key] [cat "," [cat [blob val] ");"]]]]]]
+    nil
+    void]]

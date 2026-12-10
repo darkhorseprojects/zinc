@@ -1,0 +1,156 @@
+# runtime.elu - Transactional admit/claim/settle, recovery, and next() reducer (Elu 18c5361+)
+[type Bytes  [vec u8]]
+[type Entry  [node :key text :val any]]
+[type JVal   [node :kind symbol :bool bool :num f64 :str text :arr [vec any] :obj [vec Entry]]]
+[type Store  [node :db i64 :base ?text]]
+[type AdRes  [node :ok bool :store text :evidence [vec i64] :work ?i64 :err ?text]]
+[let sys   [import :std :sys]]
+[let json  [import :std :json]]
+[let bytes [import :std :bytes]]
+[let text  [import :std :text]]
+[let store [import :file "src/store.elu"]]
+
+
+[let b-concat [bytes :concat]]
+[let cat-text [lambda [a text b text] [cast [b-concat [cast a Bytes] [cast b Bytes]] text] text]]
+[let fmt-i64  [text :format-int]]
+[let j-get    [json :get]]
+[let j-as-str [json :as-str]]
+[let j-as-num [json :as-num]]
+[let j-as-arr [json :as-arr]]
+[let j-stringify [json :stringify]]
+
+[let ensure-identity [lambda [st Store uuid text]
+  [let q "SELECT id, data FROM event WHERE kind='identity' LIMIT 1;"]
+  [cond
+    [[let res [[store :exec] st q]]
+      [cond
+        [[let arr [j-as-arr res]]
+          [cond
+            [[< 0 [len arr]]
+              [let row [cast [arr 0] JVal]]
+              [if [let ds [if [let dv [j-get row "data"]] [j-as-str dv] nil]]
+                [if [let parsed [[json :parse] ds]]
+                  [if [let sv [j-get parsed "store"]] [if [let s [j-as-str sv]] s uuid] uuid]
+                  uuid]
+                uuid]]
+            [else
+              [let data [cat-text "{\"store\":\"" [cat-text uuid "\",\"version\":2}"]]]
+              [[store :append] st nil nil nil nil "identity" "identity" data false]
+              uuid]]]
+        [else uuid]]]
+    [else uuid]]
+  text]]
+
+[let recover-on-startup [lambda [st Store]
+  # Settle claimed non-inquiry attempts as unknown/interrupted so external effects are never blindly replayed
+  [let sql `BEGIN IMMEDIATE;
+INSERT INTO event(previous,parent,branch,memory,kind,key,data)
+SELECT NULL, e.id, e.branch, e.memory, 'receipt', NULL,
+  CASE e.kind
+    WHEN 'script' THEN '{"status":"interrupted","reason":"process restart"}'
+    ELSE '{"status":"unknown","reason":"process restart"}'
+  END
+FROM pending p
+JOIN event e ON e.id = p.id
+WHERE p.started IS NOT NULL AND e.kind IN ('model','script','effect');
+DELETE FROM pending
+WHERE started IS NOT NULL AND id IN (SELECT id FROM event WHERE kind IN ('model','script','effect'));
+COMMIT;`]
+  [let _ [[store :exec] st sql]]
+  nil
+  void]]
+
+[let resolve-branch [lambda [st Store authority text conversation text]
+  [let bkey [cat-text authority [cat-text ":" conversation]]]
+  [let q [cat-text "SELECT id FROM event WHERE kind='branch' AND key=" [cat-text [[store :escape] bkey] " LIMIT 1;"]]]
+  [cond
+    [[let res [[store :exec] st q]]
+      [cond
+        [[let arr [j-as-arr res]]
+          [cond
+            [[< 0 [len arr]]
+              [let row [cast [arr 0] JVal]]
+              [if [let iv [j-get row "id"]] [if [let n [j-as-num iv]] [cast n i64] 0] 0]]
+            [else
+              [let bdata [cat-text "{\"authority\":\"" [cat-text authority [cat-text "\",\"conversation\":\"" [cat-text conversation "\"}"]]]]]
+              [if [let id [[store :append] st nil nil nil nil "branch" bkey bdata false]] id 0]]]]
+        [else 0]]]
+    [else 0]]
+  i64]]
+
+[let find-evidence [lambda [st Store ekey ?text]
+  [cond
+    [[let k ekey]
+      [let q [cat-text "SELECT id FROM event WHERE kind='evidence' AND key=" [cat-text [[store :escape] k] " LIMIT 1;"]]]
+      [cond
+        [[let r [[store :exec] st q]]
+          [cond
+            [[let a [j-as-arr r]]
+              [cond
+                [[< 0 [len a]]
+                  [cond
+                    [[let iv [j-get [cast [a 0] JVal] "id"]]
+                      [if [let num [j-as-num iv]] [cast num i64] nil]]
+                    [else nil]]]
+                [else nil]]]
+            [else nil]]]
+        [else nil]]]
+    [else nil]]
+  ?i64]]
+
+[let admit-batch [lambda [st Store store-id text authority text conversation text evidence [vec any] inquiry ?JVal]
+  [let branch-id [resolve-branch st authority conversation]]
+  [let n [len evidence]]
+  [let ev-ids [vec n 0 i64]]
+  [let ins-ev [lambda [i u64 prev ?i64]
+    [cond
+      [[<= n i] prev]
+      [else
+        [let item [cast [evidence i] JVal]]
+        [let ekey [if [let kv [j-get item "key"]] [j-as-str kv] nil]]
+        [let raw [if [let s [j-stringify item]] s "{}"]]
+        [let existing [find-evidence st ekey]]
+        [let eid [if [let ex existing] ex
+          [if [let id [[store :append] st prev nil branch-id nil "evidence" ekey raw false]] id 0]]]
+        [put ev-ids i eid]
+        [ins-ev [+ i 1] eid]]]
+    ?i64]]
+  [let tip0 [[store :branch-tip] st branch-id]]
+  [let tip1 [ins-ev 0 tip0]]
+  [let work-id [cond
+    [[let inq inquiry]
+      [let rkey [if [let rv [j-get inq "request"]] [j-as-str rv] nil]]
+      [let idata [if [let s [j-stringify inq]] s "{}"]]
+      [[store :append] st tip1 nil branch-id tip1 "inquiry" rkey idata true]]
+    [else nil]]]
+  [node :ok true :store store-id :evidence ev-ids :work work-id :err nil]
+  AdRes]]
+
+[let next-action [lambda [st Store inquiry-id i64]
+  [let q [cat-text "SELECT id,kind,data FROM event WHERE parent=" [cat-text [fmt-i64 inquiry-id] " ORDER BY id ASC;"]]]
+  [cond
+    [[let res [[store :exec] st q]]
+      [cond
+        [[let arr [j-as-arr res]]
+          [if [= [len arr] 0] :need-model :check-children]]
+        [else :wait]]]
+    [else :wait]]
+  symbol]]
+
+[let claim-inquiry [lambda [st Store id i64 branch i64]
+  [let now [cast [[sys :now-ns]] i64]]
+  [[store :claim] st id now branch]
+  bool]]
+
+[let settle-inquiry [lambda [st Store id i64 branch i64 outcome-json text]
+  [[store :settle] st id branch nil outcome-json nil nil nil]
+  ?i64]]
+
+:ensure-identity ensure-identity
+:recover         recover-on-startup
+:resolve-branch  resolve-branch
+:admit-batch     admit-batch
+:next            next-action
+:claim           claim-inquiry
+:settle          settle-inquiry

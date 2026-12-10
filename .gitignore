@@ -1,13 +1,2 @@
-/jpm_tree/
-/build/
-/dist/
-/state/
-/data/*.db
-/models/
-user.md
-/.lux/
-/ac.json
-/ac.rego
-/models.ini
-/.agc/
-/private/
+/zinc.db
+/zinc.db-*

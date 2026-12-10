@@ -1,0 +1,95 @@
+# bindings.elu - Capability registry, local grants, and nested PA call dispatch (Elu 18c5361+)
+[type Bytes [vec u8]]
+[type Entry [node :key text :val any]]
+[type JVal  [node :kind symbol :bool bool :num f64 :str text :arr [vec any] :obj [vec Entry]]]
+[type Grant [node :fs-prefixes [vec text] :allow-proc bool :imports [vec text]]]
+[type BRes  [node :ok bool :val JVal :err ?text :durable bool]]
+[let fs    [import :std :fs]]
+[let sys   [import :std :sys]]
+[let text  [import :std :text]]
+[let json  [import :std :json]]
+[let bytes [import :std :bytes]]
+
+
+[let j-str [json :str]]
+[let j-num [json :num]]
+[let j-bool [json :bool]]
+[let j-null [json :null]]
+[let j-get [json :get]]
+[let j-as-str [json :as-str]]
+[let starts-with [text :starts-with]]
+
+[let path-allowed [lambda [prefixes [vec text] path text i u64]
+  [cond
+    [[<= [len prefixes] i] false]
+    [[starts-with path [prefixes i]] true]
+    [else [path-allowed prefixes path [+ i 1]]]]
+  bool]]
+
+[let has-import [lambda [imps [vec text] name text i u64]
+  [cond
+    [[<= [len imps] i] false]
+    [[= [imps i] name] true]
+    [else [has-import imps name [+ i 1]]]]
+  bool]]
+
+[let is-effect-op [lambda [op text]
+  [cond
+    [[= op "fs/write"] true]
+    [[= op "fs/remove"] true]
+    [[= op "process/run"] true]
+    [[= op "http/request"] true]
+    [[= op "time/now"] true]
+    [[= op "random/bytes"] true]
+    [[starts-with op "import/"] true]
+    [else false]]
+  bool]]
+
+[let perform [lambda [grant Grant op text args JVal call-import [fn [text JVal] BRes]]
+  [cond
+    [[= op "time/now"]
+      [let ns [[sys :now-ns]]]
+      [node :ok true :val [j-num [cast ns f64]] :err nil :durable true]]
+    [[= op "fs/read"]
+      [cond
+        [[let pv [j-get args "path"]]
+          [cond
+            [[let p [j-as-str pv]]
+              [if [path-allowed [grant :fs-prefixes] p 0]
+                [node :ok true :val [j-str [[fs :read] p]] :err nil :durable false]
+                [node :ok false :val [j-null] :err "fs/read denied by grant" :durable false]]]
+            [else [node :ok false :val [j-null] :err "fs/read missing path string" :durable false]]]]
+        [else [node :ok false :val [j-null] :err "fs/read missing path" :durable false]]]]
+    [[= op "fs/write"]
+      [cond
+        [[let pv [j-get args "path"]]
+          [cond
+            [[let cv [j-get args "content"]]
+              [cond
+                [[let p [j-as-str pv]]
+                  [cond
+                    [[let c [j-as-str cv]]
+                      [if [path-allowed [grant :fs-prefixes] p 0]
+                        [node :ok true :val [j-bool [[fs :write] p c]] :err nil :durable true]
+                        [node :ok false :val [j-null] :err "fs/write denied by grant" :durable true]]]
+                    [else [node :ok false :val [j-null] :err "fs/write content must be string" :durable true]]]]
+                [else [node :ok false :val [j-null] :err "fs/write path must be string" :durable true]]]]
+            [else [node :ok false :val [j-null] :err "fs/write missing content" :durable true]]]]
+        [else [node :ok false :val [j-null] :err "fs/write missing path" :durable true]]]]
+    [[= op "process/run"]
+      [cond
+        [[grant :allow-proc]
+          [cond
+            [[let cv [j-get args "cmd"]]
+              [if [let c [j-as-str cv]]
+                [node :ok true :val [j-num [cast [[sys :proc :run] c] f64]] :err nil :durable true]
+                [node :ok false :val [j-null] :err "process/run cmd must be string" :durable true]]]
+            [else [node :ok false :val [j-null] :err "process/run missing cmd" :durable true]]]]
+        [else [node :ok false :val [j-null] :err "process/run denied by grant" :durable true]]]]
+    [[has-import [grant :imports] op 0]
+      [call-import op args]]
+    [else [node :ok false :val [j-null] :err "unknown or ungranted binding" :durable false]]]
+  BRes]]
+
+:is-effect is-effect-op
+:perform   perform
