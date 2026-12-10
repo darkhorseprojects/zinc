@@ -3,7 +3,7 @@
 :entry   "src/main.elu"
 :deps    [node
   :sqlite [node :git "https://github.com/darkhorseprojects/elu-sqlite"
-                :rev "515e63034ccb071ef9462002310916d694c4b781"]
+                :rev "ac89bf72ea03161d50af543914c932a0d600debf"]
   :pa     [node :git "https://github.com/darkhorseprojects/portable-agents"
-                :rev "48f714a1d1e1cd7243d2b4e5bd1ac8829d4b8451"]
+                :rev "77b5b6cee9490ba44006f8279d1f8192fd8f26d3"]
 ]

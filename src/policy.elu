@@ -1,0 +1,143 @@
+# policy.elu - Zinc's single invocation JSON Schema, publish defaults, and command schemas
+[let json [import :std :json]]
+[let [:get :as-str :as-num :as-bool :as-arr :Value] json]
+
+[type Config [node
+  :authority text
+  :conversation text
+  :world text
+  :rounds i64
+  :context-percent i64
+  :path ?i64
+  :from ?i64
+  :memory ?i64
+  :queue bool
+  :temporary bool
+  :inspect bool
+  :rewind bool
+  :history-records i64
+  :image-bytes i64
+  :publish [list text]
+  :chat-model ?text
+  :chat-thinking text
+  :summary-model ?text
+  :summary-thinking text
+  :rerank-model ?text]]
+
+[type ParseRes [node :ok bool :cfg ?Config :err ?text]]
+
+[let default-publish [lambda []
+  [list "reasoning" "response" "tool-call" "tool-result" "diagnostic"]
+  [list text]]]
+
+[let j-str [lambda [v ?Value k text def text]
+  [let root [try v def]]
+  [let fv [try [get root k] def]]
+  [or [as-str fv] def]
+  text]]
+
+[let j-opt-str [lambda [v ?Value k text]
+  [let root [try v]]
+  [let fv [try [get root k]]]
+  [as-str fv]
+  ?text]]
+
+[let j-i64 [lambda [v ?Value k text def i64]
+  [let root [try v def]]
+  [let fv [try [get root k] def]]
+  [if [let n [as-num fv]] [cast n i64] def]
+  i64]]
+
+[let j-opt-i64 [lambda [v ?Value k text]
+  [let root [try v]]
+  [let fv [try [get root k]]]
+  [cast [try [as-num fv]] i64]
+  ?i64]]
+
+[let j-bool [lambda [v ?Value k text def bool]
+  [let root [try v def]]
+  [let fv [try [get root k] def]]
+  [or [as-bool fv] def]
+  bool]]
+
+[let j-sub [lambda [v ?Value k text]
+  [let root [try v]]
+  [get root k]
+  ?Value]]
+
+[let j-str-list [lambda [v ?Value k text def [list text]]
+  [let root [try v def]]
+  [let fv [try [get root k] def]]
+  [let arr [try [as-arr fv] def]]
+  [let n [len arr]]
+  [let out [repeat n "" text]]
+  [let loop [lambda [i u64 count u64]
+    [try [< i n] [copy [repeat count "" text] 0 out 0 count]]
+    [if [let s [as-str [cast [arr i] Value]]]
+      [[lambda [] [put out count s] [loop [+ i 1] [+ count 1]] [list text]]]
+      [loop [+ i 1] count]]
+    [list text]]]
+  [loop 0 0]
+  [list text]]]
+
+:parse [lambda [v ?Value]
+  [let fail-p [lambda [msg text] [node :ok false :cfg nil :err msg] ParseRes]]
+  [let rounds [j-i64 v "rounds" 128]]
+  [try [>= rounds 1] [fail-p "invalid rounds: must be >= 1"]]
+  [let ctx-pct [j-i64 v "context-percent" 50]]
+  [try [and [>= ctx-pct 1] [<= ctx-pct 100]] [fail-p "invalid context-percent: must be 1..100"]]
+  [let p [j-opt-i64 v "path"]]
+  [let f [j-opt-i64 v "from"]]
+  [try [not [and [!= p nil] [!= f nil]]] [fail-p "path and from are mutually exclusive"]]
+  [let hist [j-i64 v "history-records" 1024]]
+  [try [>= hist 1] [fail-p "invalid history-records: must be >= 1"]]
+  [let img [j-i64 v "image-bytes" 4194304]]
+  [try [>= img 0] [fail-p "invalid image-bytes: must be >= 0"]]
+  [let chat-v [j-sub v "chat"]]
+  [let sum-v  [j-sub v "summary"]]
+  [let rrk-v  [j-sub v "rerank"]]
+  [let dst-v  [j-sub v "destination"]]
+  [let auth [if [!= dst-v nil] [j-str dst-v "authority" "default"] [j-str v "authority" "default"]]]
+  [let conv [if [!= dst-v nil] [j-str dst-v "conversation" "default"] [j-str v "conversation" [j-str v "channel" "default"]]]]
+  [node :ok true
+    :cfg [node
+      :authority auth
+      :conversation conv
+      :world [j-str v "world" "default"]
+      :rounds rounds
+      :context-percent ctx-pct
+      :path p
+      :from f
+      :memory [j-opt-i64 v "memory"]
+      :queue [j-bool v "queue" false]
+      :temporary [j-bool v "temporary" false]
+      :inspect [j-bool v "inspect" false]
+      :rewind [j-bool v "rewind" false]
+      :history-records hist
+      :image-bytes img
+      :publish [j-str-list v "publish" [default-publish]]
+      :chat-model [j-opt-str chat-v "model"]
+      :chat-thinking [j-str chat-v "thinking" "default"]
+      :summary-model [j-opt-str sum-v "model"]
+      :summary-thinking [j-str sum-v "thinking" "default"]
+      :rerank-model [j-opt-str rrk-v "model"]]
+    :err nil]
+  ParseRes]
+
+:schema-json [lambda []
+  `{"type":"object","properties":{"authority":{"type":"string","default":"default","description":"Policy authority scope"},"conversation":{"type":"string","default":"default","description":"Conversation or channel identifier"},"world":{"type":"string","default":"default","description":"Active execution world name"},"rounds":{"type":"integer","minimum":1,"default":128,"description":"Maximum model rounds"},"context-percent":{"type":"integer","minimum":1,"maximum":100,"default":50,"description":"Shared memory allowance"},"path":{"type":"integer","description":"Continue an exact path"},"from":{"type":"integer","description":"Fork an exact event"},"memory":{"type":"integer","description":"Select exact memory"},"queue":{"type":"boolean","default":false,"description":"Queue on a busy path"},"temporary":{"type":"boolean","default":false,"description":"Use RAM only"},"inspect":{"type":"boolean","default":false,"description":"Allow event inspection"},"rewind":{"type":"boolean","default":false,"description":"Allow path rewind"},"history-records":{"type":"integer","minimum":1,"default":1024,"description":"Maximum history records"},"image-bytes":{"type":"integer","minimum":0,"default":4194304,"description":"Maximum image attachment bytes"},"publish":{"type":"array","items":{"type":"string","enum":["reasoning","response","tool-call","tool-result","diagnostic"]},"default":["reasoning","response","tool-call","tool-result","diagnostic"],"description":"Event kinds streamed to the caller"},"chat":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"},"thinking":{"type":"string","minLength":1,"default":"default","description":"Reasoning effort"}}},"summary":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"},"thinking":{"type":"string","minLength":1,"default":"default","description":"Reasoning effort"}}},"rerank":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"}}}}}`
+  text]
+
+:cmd-schema [lambda [name text]
+  [match name
+    "models"           `{"type":"object","properties":{}}`
+    "world"            `{"type":"object","properties":{"code":{"type":"string","description":"Expression to evaluate"},"world":{"type":"string","default":"default","description":"World name"}},"required":["code"]}`
+    "world-view"       `{"type":"object","properties":{"world":{"type":"string","default":"default","description":"World name"}}}`
+    "world-reset"      `{"type":"object","properties":{"world":{"type":"string","default":"default","description":"World name"}}}`
+    "inspect"          `{"type":"object","properties":{"id":{"type":"integer","minimum":1,"description":"Event ID"}},"required":["id"]}`
+    "queue"            `{"type":"object","properties":{}}`
+    "memory"           `{"type":"object","properties":{"authority":{"type":"string","default":"default","description":"Policy authority scope"},"conversation":{"type":"string","default":"default","description":"Conversation identifier"}}}`
+    "memory-summarize" `{"type":"object","properties":{"text":{"type":"string","minLength":1,"description":"Summary text"},"mode":{"type":"string","default":"replace","description":"Summary mode (replace or append)"},"authority":{"type":"string","default":"default","description":"Policy authority scope"},"conversation":{"type":"string","default":"default","description":"Conversation identifier"}},"required":["text"]}`
+    "resume"           `{"type":"object","properties":{"world":{"type":"string","default":"default","description":"World name"}}}`
+    else               `{"type":"object","properties":{}}`]
+  text]

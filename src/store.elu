@@ -40,10 +40,11 @@
 
 :open [lambda [db-path text base ?text schema-path text]
   [let db [[[sql :open] db-path] :db]]
-  [let _ [[sql :exec] db [[fs :read] schema-path]]]
+  [[sql :exec] db "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"]
+  [[sql :exec] db [[fs :read] schema-path]]
   [if [let b base]
-    [let _ [[sql :run] db "ATTACH DATABASE ? AS base" [list [Val :text [str "file:" b "?mode=ro"]]]]]
-    nil]
+    [[[sql :run] db "ATTACH DATABASE ? AS base" [list [Val :text [str "file:" b "?mode=ro"]]]] :ok]
+    true]
   [node :db db :base base]
   Store]
 
@@ -52,14 +53,14 @@
   bool]
 
 :get-event [lambda [st Store id i64]
-  [try [let r [[sql :get] [st :db]
+  [let r [try [[sql :get] [st :db]
     "SELECT id,previous,parent,branch,memory,kind,key,data FROM event WHERE id = ?"
     [list [Val :int id]]]]]
   [row-to-event r]
   ?EvRow]
 
 :find-by-kind-key [lambda [st Store kind text key text]
-  [try [let r [[sql :get] [st :db]
+  [let r [try [[sql :get] [st :db]
     "SELECT id,previous,parent,branch,memory,kind,key,data FROM event WHERE kind = ? AND key = ? LIMIT 1"
     [list [Val :text kind] [Val :text key]]]]]
   [row-to-event r]
@@ -120,9 +121,9 @@
   [let db [st :db]]
   [let id-box [list [cast 0 i64]]]
   [let cas-world [lambda []
-    [try [let wn world-name] true]
-    [try [let wg world-gen]  true]
-    [try [let wi world-img]  true]
+    [let wn [try world-name true]]
+    [let wg [try world-gen true]]
+    [let wi [try world-img true]]
     [let wr [[sql :run] db
       "UPDATE world SET generation = generation + 1, image = ? WHERE name = ? AND generation = ?"
       [list [Val :blob wi] [Val :text wn] [Val :int wg]]]]
@@ -142,7 +143,7 @@
 
 :world [node
   :get [lambda [st Store name text]
-    [try [let r [[sql :get] [st :db]
+    [let r [try [[sql :get] [st :db]
       "SELECT name,generation,image FROM world WHERE name = ?"
       [list [Val :text name]]]]]
     [node
@@ -151,9 +152,9 @@
       :image      [blob-or [at r 2] [list u8]]]
     ?WorldR]
   :init [lambda [st Store name text img Bytes]
-    [let _ [[sql :run] [st :db]
+    [[sql :run] [st :db]
       "INSERT OR IGNORE INTO world(name,generation,image) VALUES(?,0,?)"
-      [list [Val :text name] [Val :blob img]]]]
+      [list [Val :text name] [Val :blob img]]]
     nil
     void]
   :cas [lambda [st Store name text expected-gen i64 next-img Bytes]
@@ -163,20 +164,20 @@
     [and [r :ok] [= [r :changes] 1]]
     bool]
   :reset [lambda [st Store name text img Bytes]
-    [let _ [[sql :run] [st :db]
+    [[sql :run] [st :db]
       "INSERT OR REPLACE INTO world(name,generation,image) VALUES(?,0,?)"
-      [list [Val :text name] [Val :blob img]]]]
+      [list [Val :text name] [Val :blob img]]]
     nil
     void]]
 
 :cache [node
   :get [lambda [st Store key text]
-    [try [let r [[sql :get] [st :db] "SELECT value FROM cache WHERE key = ?" [list [Val :text key]]]]]
+    [let r [try [[sql :get] [st :db] "SELECT value FROM cache WHERE key = ?" [list [Val :text key]]]]]
     [as-blob [at r 0]]
     ?Bytes]
   :put [lambda [st Store key text val Bytes]
-    [let _ [[sql :run] [st :db]
+    [[sql :run] [st :db]
       "INSERT OR REPLACE INTO cache(key,value) VALUES(?,?)"
-      [list [Val :text key] [Val :blob val]]]]
+      [list [Val :text key] [Val :blob val]]]
     nil
     void]]

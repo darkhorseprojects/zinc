@@ -1,56 +1,42 @@
 # Zinc
 
-Zinc is a local-first, transactional agent state machine built on embedded SQLite. It combines durable event and queue persistence, isolated snapshottable execution worlds, and canonical ancestry-range memory with episodic recall behind a [Portable Agents](https://github.com/darkhorseprojects/portable-agents) NDJSON stdio interface.
+Zinc is a durable, transactional agent runtime implementing the [Portable Agents](https://github.com/darkhorseprojects/portable-agents) wire specification over stdio.
 
-## Core Design
+## Architecture
 
-- **Transactional state**: Every admitted turn, pending queue entry, world snapshot, and cache record is stored in a single local SQLite database (`event`, `pending`, `world`, `cache`)—defaulting to `./private/zinc.db` inside the agent directory.
-- **Isolated execution worlds**: Stateful, sandboxed execution environments that can be evaluated, inspected (`world-view`), checkpointed, and reset (`world-reset`) without leaking state to the host.
-- **Ancestry-range memory**: Canonical conversation history with range-based summarization and vector episodic recall (`memory`, `memory-summarize`).
-- **Transport-agnostic**: Zinc speaks only Portable Agents (`call`, `chunk`, `end`) over stdin/stdout, so any PA-compatible host, CLI, or connector can drive it.
+- **Transactional SQLite Store (`src/schema.sql`)**: Append-only event log (`identity`, `branch`, `evidence`, `inquiry`, `model`, `script`, `effect`, `receipt`, `summary`) with `pending` queue, WAL mode + `busy_timeout`, compare-and-swap world snapshots, and crash recovery on startup.
+- **Persistent Sandboxed Worlds**: Sandboxed execution environments serialized as pure bytes (`view` / `restore`) with compare-and-swap generation guards, native recursive `self` / `self-result` / `self-cancel` / `world-rewind` hooks, and direct binding of host-granted PA `imports`.
+- **Single-Schema Policy**: Pure JSON Schema describing invocation configuration (`authority`, `conversation`, `world`, `rounds`, `context-percent`, `publish`, model/thinking overrides, and memory/path controls).
+- **Live Streaming & Formatting**: Streams `reasoning` (`>` blockquotes), `tool-call` / `tool-result` / `diagnostic` (fenced code blocks), and `response` (raw Markdown) live as standard `text/markdown` (`disposition: "inline"`) chunks keyed by `item: "<store-id>:<event-id>"`, filtered by `publish`. Includes regular Markdown metadata footer chunks (`-# #<start> → #<result> · <status>`) once per tool call, once per tool result, and once at inquiry completion. Terminal diagnostics on root inquiries settle via `end.error`.
+- **Provider Adapter**: Supports OpenAI-compatible Chat Completions and Responses APIs configured via `./private/config.json` or environment variables (`ZINC_MODEL_URL`, `ZINC_MODEL_API`, `ZINC_MODEL_NAME`, `ZINC_API_KEY`).
 
-## Installation & Layout
+## CLI Usage
 
-Install Zinc in its own agent directory—`~/.agents/zinc` on Linux, macOS, and WSL, or `%USERPROFILE%\.agents\zinc` on Windows:
+Human-readable output is the default; pass `--json` on any flag or command for machine-readable JSON:
 
 ```bash
-git clone https://github.com/darkhorseprojects/zinc.git ~/.agents/zinc
+# Enter the live Portable Agents stdio loop
+zinc
+
+# Usage and command list
+zinc --help
+
+# Print main invocation configuration schema (pure JSON Schema with --json)
+zinc --schema [--json]
+
+# List available one-shot commands
+zinc --commands [--json]
+
+# Run one-shot commands (safely shares ./private/zinc.db via SQLite WAL)
+zinc models [--json]
+zinc world --code "<expr>" [--world default] [--json]
+zinc world-view [--world default] [--json]
+zinc world-reset [--world default] [--json]
+zinc inspect --id 1 [--json]
+zinc queue [--json]
+zinc memory [--authority default] [--conversation default] [--json]
+zinc memory-summarize --text "<summary>" [--mode replace|append] [--json]
+zinc resume [--world default] [--json]
 ```
 
-Private instance state stays self-contained inside `./private/` (gitignored):
-- **Database**: `./private/zinc.db` (override with `--db <path>`)
-- **Model config**: `./private/config.json` (override with `--config <path>`)
-
-## Model Configuration
-
-Configure a model provider in `./private/config.json` or via environment variables (`ZINC_MODEL_URL`, `ZINC_MODEL_API`, `ZINC_MODEL_NAME`, `ZINC_API_KEY`):
-
-```json
-{
-  "url": "https://api.openai.com/v1/responses",
-  "api": "responses",
-  "model": "gpt-4.1-mini",
-  "key_env": "OPENAI_API_KEY"
-}
-```
-
-Set `"api": "chat"` for OpenAI-compatible `/v1/chat/completions` endpoints (local or remote).
-
-## Operations
-
-Zinc serves PA `call` frames dispatched by `value.op`:
-
-| Operation | Purpose |
-| --- | --- |
-| `describe` | Return agent capabilities, schema, and active status |
-| `admit` / `submit` | Durably enqueue and run a new turn |
-| `resume` | Continue processing pending work |
-| `read` | Read recorded events and conversation history |
-| `queue` | Inspect pending queue items |
-| `models` | Inspect active model configuration |
-| `world` / `world/eval` | Evaluate an expression in the isolated world |
-| `world-view` | Inspect current world state |
-| `world-reset` | Reset the world back to a clean state |
-| `inspect` | Inspect internal store and runtime diagnostics |
-| `memory` | Query episodic and ancestry-range memory |
-| `memory-summarize` | Summarize an ancestry range into canonical memory |
+Common runtime flags: `--db <path>` (default `./private/zinc.db`), `--config <path>` (default `./private/config.json`), `--sql-schema <path>` (default `./src/schema.sql`).
