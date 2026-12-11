@@ -19,80 +19,79 @@
 [let model   [import :file "model.elu"]]
 [let [:Prov] model]
 
-[type Bytes [list u8]]
-[type Env   [node :st Store :prov Prov :store-id text]]
+[type Env   [node :st Store :prov Prov :store-id bytes]]
 
-[let mk-entry [lambda [k text v Value] [node :key k :val [cast v any]] Entry]]
+[let mk-entry [lambda [k bytes v Value] [node :key k :val [cast v any]] Entry]]
 
-[let mk-diag [lambda [code text msg text]
+[let mk-diag [lambda [code bytes msg bytes]
   [obj [list [mk-entry "code" [jstr code]] [mk-entry "message" [jstr msg]]]]
   Value]]
 
-[let j-opt-str [lambda [v ?Value k text]
+[let j-opt-str [lambda [v ?Value k bytes]
   [let root [try v]]
   [let fv [try [get root k]]]
   [as-str fv]
-  ?text]]
+  ?bytes]]
 
-[let j-bool [lambda [v ?Value k text def bool]
+[let j-bool [lambda [v ?Value k bytes def bool]
   [let root [try v def]]
   [let fv [try [get root k] def]]
   [or [[json :as-bool] fv] def]
   bool]]
 
-[let flag-or [lambda [argv [list text] name text def text]
+[let flag-or [lambda [argv [list bytes] name bytes def bytes]
   [or [[pa :flag] argv name] def]
-  text]]
+  bytes]]
 
-[let open-env [lambda [argv [list text] recover bool]
+[let open-env [lambda [argv [list bytes] recover bool]
   [let db-path    [flag-or argv "--db"         "./private/zinc.db"]]
   [let cfg-path   [flag-or argv "--config"     "./private/config.json"]]
   [let sql-schema [flag-or argv "--sql-schema" "./src/schema.sql"]]
   [if [= db-path "./private/zinc.db"] [[fs :mkdir] "./private"] false]
   [let st [[store :open] db-path nil sql-schema]]
   [let prov [[model :load-config] cfg-path "./private"]]
-  [let rand-hex [cast [[hex :encode] [[crypto :random-bytes] 16]] text]]
+  [let rand-hex [[hex :encode] [[crypto :random-bytes] 16]]]
   [let store-id [[runtime :ensure-identity] st rand-hex]]
   [if recover [[runtime :recover] st] nil]
   [node :st st :prov prov :store-id store-id]
   Env]]
 
 [let extract-import-names [lambda [imps ?Value]
-  [let root [try imps [list text]]]
-  [let es [try [as-obj root] [list text]]]
+  [let root [try imps [list bytes]]]
+  [let es [try [as-obj root] [list bytes]]]
   [let n [len es]]
-  [let out [repeat n "" text]]
+  [let out [repeat n "" bytes]]
   [let loop [lambda [i u64]
     [try [< i n] out]
     [put out i [es i :key]]
     [loop [+ i 1]]
-    [list text]]]
+    [list bytes]]]
   [loop 0]
-  [list text]]]
+  [list bytes]]]
 
-[let collect-input-text [lambda [cs [list MediaChunk] i u64 acc text]
+[let collect-input-text [lambda [cs [list MediaChunk] i u64 acc bytes]
   [if [>= i [len cs]] acc
       [[lambda []
         [let mc [cs i]]
         [let next [if [= [len [mc :item]] 0]
-          [str acc [if [> [len acc] 0] "\n" ""] [cast [mc :bytes] text]]
+          [join acc [if [> [len acc] 0] "\n" ""] [mc :bytes]]
           acc]]
         [collect-input-text cs [+ i 1] next]
-        text]]]
-  text]]
+        bytes]]]
+  bytes]]
 
 [let find-reply-in-chunks [lambda [cs [list MediaChunk] i u64]
   [try [< i [len cs]]]
   [if [let r [j-opt-str [cs i :media] "reply"]] r [find-reply-in-chunks cs [+ i 1]]]
-  ?text]]
+  ?bytes]]
 
-[let json-ok [lambda [k text val text]
+[let json-ok [lambda [k bytes val bytes]
   [or [stringify [obj [list [mk-entry k [jstr val]]]]] "{}"]
-  text]]
+  bytes]]
 
-[let json-err [lambda [code text msg text]
+[let json-err [lambda [code bytes msg bytes]
   [or [stringify [mk-diag code msg]] "{}"]
-  text]]
+  bytes]]
 
 # --- One-shot CLI commands (human formatting by default; --json for machine output) ---
 
@@ -100,31 +99,31 @@
   :name "models"
   :description "Show configured model provider"
   :schema-json [[policy :cmd-schema] "models"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let out [[model :list-models] [e :prov]]]
     [if as-json [json-ok "models" out] out]
-    text]]]
+    bytes]]]
 
 [let cmd-world [node
   :name "world"
   :description "Evaluate an expression in the persistent world"
   :schema-json [[policy :cmd-schema] "world"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let wname [flag-or argv "--world" "default"]]
     [let code  [flag-or argv "--code"  "nil"]]
     [let er [[world :eval-and-commit] [e :st] wname code]]
     [if [er :ok]
       [if as-json [json-ok "output" [er :out]] [er :out]]
-      [if as-json [json-err "WorldError" [or [er :err] "world eval failed"]] [str "error: " [or [er :err] "world eval failed"]]]]
-    text]]]
+      [if as-json [json-err "WorldError" [or [er :err] "world eval failed"]] [join "error: " [or [er :err] "world eval failed"]]]]
+    bytes]]]
 
 [let cmd-world-view [node
   :name "world-view"
   :description "Inspect a persistent world"
   :schema-json [[policy :cmd-schema] "world-view"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let wname [flag-or argv "--world" "default"]]
     [[store :world :init] [e :st] wname [[world :empty-image]]]
@@ -132,27 +131,27 @@
       [[lambda []
         [let desc [[world :describe-cached] [e :st] w]]
         [if as-json [json-ok "world" desc] desc]
-        text]]
+        bytes]]
       [if as-json [json-err "NotFound" "World not found."] "World not found."]]
-    text]]]
+    bytes]]]
 
 [let cmd-world-reset [node
   :name "world-reset"
   :description "Reset a persistent world"
   :schema-json [[policy :cmd-schema] "world-reset"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let wname [flag-or argv "--world" "default"]]
     [[store :world :reset] [e :st] wname [[world :empty-image]]]
-    [let msg [str "Reset world '" wname "' to generation 0."]]
+    [let msg [join "Reset world '" wname "' to generation 0."]]
     [if as-json [json-ok "status" msg] msg]
-    text]]]
+    bytes]]]
 
 [let cmd-inspect [node
   :name "inspect"
   :description "Inspect a stored event by ID"
   :schema-json [[policy :cmd-schema] "inspect"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let id-s [flag-or argv "--id" "0"]]
     [let eid [or [parse-int id-s] 0]]
@@ -161,37 +160,37 @@
       [if [let ev [[store :get-event] [e :st] eid]]
         [if as-json
           [or [stringify [obj [list [mk-entry "id" [num [cast [ev :id] f64]]] [mk-entry "kind" [jstr [ev :kind]]] [mk-entry "data" [jstr [ev :data]]]]]] "{}"]
-          [str "Event #" [format-int [ev :id]] " (" [ev :kind] "): " [ev :data]]]
+          [join "Event #" [format-int [ev :id]] " (" [ev :kind] "): " [ev :data]]]
         [if as-json [json-err "NotFound" "Event not found."] "Event not found."]]]
-    text]]]
+    bytes]]]
 
 [let cmd-queue [node
   :name "queue"
   :description "List pending inquiries and attempts"
   :schema-json [[policy :cmd-schema] "queue"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let pend [[store :list-pending] [e :st]]]
     [let n [len pend]]
-    [let fmt-h [lambda [i u64 acc text]
+    [let fmt-h [lambda [i u64 acc bytes]
       [try [< i n] acc]
       [let ev [pend i]]
-      [fmt-h [+ i 1] [str acc "- #" [format-int [ev :id]] " [" [ev :kind] "]\n"]]
-      text]]
-    [let fmt-j [lambda [i u64 acc text]
-      [try [< i n] [str "[" acc "]"]]
+      [fmt-h [+ i 1] [join acc "- #" [format-int [ev :id]] " [" [ev :kind] "]\n"]]
+      bytes]]
+    [let fmt-j [lambda [i u64 acc bytes]
+      [try [< i n] [join "[" acc "]"]]
       [let ev [pend i]]
       [let sep [if [= i 0] "" ","]]
-      [fmt-j [+ i 1] [str acc sep "{\"id\":" [format-int [ev :id]] ",\"kind\":" [or [stringify [jstr [ev :kind]]] "\"\""] "}"]]
-      text]]
-    [if as-json [fmt-j 0 ""] [if [= n 0] "Queue is empty." [str "Pending items:\n" [fmt-h 0 ""]]]]
-    text]]]
+      [fmt-j [+ i 1] [join acc sep "{\"id\":" [format-int [ev :id]] ",\"kind\":" [or [stringify [jstr [ev :kind]]] "\"\""] "}"]]
+      bytes]]
+    [if as-json [fmt-j 0 ""] [if [= n 0] "Queue is empty." [join "Pending items:\n" [fmt-h 0 ""]]]]
+    bytes]]]
 
 [let cmd-memory [node
   :name "memory"
   :description "Inspect projected branch memory"
   :schema-json [[policy :cmd-schema] "memory"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let auth [flag-or argv "--authority" "default"]]
     [let conv [flag-or argv "--conversation" "default"]]
@@ -199,13 +198,13 @@
     [let proj [[memory :project] [e :st] bid 64 16384]]
     [let out [if [= [proj :events] 0] "No memory recorded on this branch yet." [proj :text]]]
     [if as-json [json-ok "memory" out] out]
-    text]]]
+    bytes]]]
 
 [let cmd-memory-summarize [node
   :name "memory-summarize"
   :description "Record a branch summary"
   :schema-json [[policy :cmd-schema] "memory-summarize"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv false]]
     [let auth [flag-or argv "--authority" "default"]]
     [let conv [flag-or argv "--conversation" "default"]]
@@ -217,34 +216,34 @@
         [let bid [[runtime :resolve-branch] [e :st] auth conv]]
         [let tip [or [[store :branch-tip] [e :st] bid] 0]]
         [[memory :summarize] [e :st] bid tip txt mode]
-        [let msg [str "Recorded summary up to event #" [format-int tip]]]
+        [let msg [join "Recorded summary up to event #" [format-int tip]]]
         [if as-json [json-ok "status" msg] msg]
-        text]]]
-    text]]]
+        bytes]]]
+    bytes]]]
 
 [let cmd-resume [node
   :name "resume"
   :description "Execute pending unclaimed inquiries"
   :schema-json [[policy :cmd-schema] "resume"]
-  :run [lambda [argv [list text] as-json bool]
+  :run [lambda [argv [list bytes] as-json bool]
     [let e [open-env argv true]]
     [let wname [flag-or argv "--world" "default"]]
     [let pr [[policy :parse] nil]]
     [let cfg [try [pr :cfg] [if as-json [json-err "ConfigError" "default config failed"] "default config failed"]]]
     [let pend [[store :list-pending] [e :st]]]
     [let n [len pend]]
-    [let noop-stream [lambda [k text b text ev-id i64 r ?text] true bool]]
+    [let noop-stream [lambda [k bytes b bytes ev-id i64 r ?bytes] true bool]]
     [let run-all [lambda [i u64 ran i64]
       [try [< i n] ran]
       [let ev [pend i]]
       [try [= [ev :kind] "inquiry"] [run-all [+ i 1] ran]]
-      [[runtime :execute-inquiry] [e :st] [e :prov] [ev :id] [or [ev :branch] 0] cfg [list text] nil noop-stream]
+      [[runtime :execute-inquiry] [e :st] [e :prov] [ev :id] [or [ev :branch] 0] cfg [list bytes] nil noop-stream]
       [run-all [+ i 1] [+ ran 1]]
       i64]]
     [let count [run-all 0 0]]
-    [let msg [str "Resumed " [format-int count] " pending inquiry(s)."]]
+    [let msg [join "Resumed " [format-int count] " pending inquiry(s)."]]
     [if as-json [or [stringify [obj [list [mk-entry "resumed" [num [cast count f64]]]]]] "{}"] msg]
-    text]]]
+    bytes]]]
 
 # --- Main PA invocation handler ---
 
@@ -265,7 +264,7 @@
   [let pr [[policy :parse] [ctx :val]]]
   [try [pr :ok]
     [[lambda []
-      [[ctx :end] nil [jstr [str "InvalidConfig: " [or [pr :err] "invalid config"]]]]
+      [[ctx :end] nil [jstr [join "InvalidConfig: " [or [pr :err] "invalid config"]]]]
       true
       bool]]]
   [let cfg [try [pr :cfg] true]]
@@ -297,15 +296,15 @@
   [try [not [j-bool [ctx :val] "admit_only" false]] [[ctx :end] [jstr "ok"] nil]]
   [let wid [try [res :work] [[ctx :end] [jstr "ok"] nil]]]
   [let imps [extract-import-names [ctx :imports]]]
-  [let stream-ev [lambda [kind text formatted text ev-id i64 rep ?text]
-    [let item-key [if [= kind "footer"] [str [e :store-id] ":" [format-int ev-id] ":footer"] [str [e :store-id] ":" [format-int ev-id]]]]
+  [let stream-ev [lambda [kind bytes formatted bytes ev-id i64 rep ?bytes]
+    [let item-key [if [= kind "footer"] [join [e :store-id] ":" [format-int ev-id] ":footer"] [join [e :store-id] ":" [format-int ev-id]]]]
     [let md [obj [list [mk-entry "mime" [jstr "text/markdown"]] [mk-entry "disposition" [jstr "inline"]]]]]
-    [[ctx :emit] item-key md [cast formatted Bytes]]
+    [[ctx :emit] item-key md formatted]
     bool]]
   [let ex [[runtime :execute-inquiry] [e :st] [e :prov] wid [res :branch] cfg imps reply stream-ev]]
   [if [ex :ok]
     [[ctx :end] [jstr "ok"] nil]
-    [[ctx :end] nil [jstr [str [or [ex :code] "ExecError"] ": " [or [ex :err] "inquiry execution failed"]]]]]
+    [[ctx :end] nil [jstr [join [or [ex :code] "ExecError"] ": " [or [ex :err] "inquiry execution failed"]]]]]
   true
   bool]]
 

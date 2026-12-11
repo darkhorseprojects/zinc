@@ -8,14 +8,13 @@
 [let store [import :file "store.elu"]]
 [let [:Store :EvRow] store]
 
-[type Bytes  [list u8]]
 [type VecF   [list f64]]
 [type Range  [node :first i64 :last i64]]
-[type Page   [node :event i64 :start u64 :end u64 :text text]]
+[type Page   [node :event i64 :start u64 :end u64 :text bytes]]
 [type EpPair [node :id i64 :x VecF :y VecF]]
 [type Scored [node :id i64 :score f64]]
 [type Budget [node :window u64 :fraction f64 :fixed u64 :reserve u64]]
-[type Proj   [node :text text :events i64 :summaries i64 :bytes u64]]
+[type Proj   [node :text bytes :events i64 :summaries i64 :bytes u64]]
 
 [let EMBED-DIM      [cast 256 u64]]
 [let FACTOR-DIM     [cast 512 u64]]
@@ -43,7 +42,7 @@
   [if [> n 1e-12] [m-scale v [/ 1.0 n]] v]
   VecF]]
 
-[let utf8-safe-cut [lambda [raw Bytes start u64 max-len u64]
+[let utf8-safe-cut [lambda [raw bytes start u64 max-len u64]
   [let total [len raw]]
   [let lim [if [< [+ start max-len] total] [+ start max-len] total]]
   [let back [lambda [p u64]
@@ -54,8 +53,8 @@
   [if [= lim total] total [back lim]]
   u64]]
 
-[let split-pages [lambda [event-id i64 content text max-bytes u64]
-  [let raw [cast content Bytes]]
+[let split-pages [lambda [event-id i64 content bytes max-bytes u64]
+  [let raw content]
   [let total [len raw]]
   [let count-loop [lambda [off u64 c u64]
     [if [>= off total] c [count-loop [utf8-safe-cut raw off max-bytes] [+ c 1]]]
@@ -65,7 +64,7 @@
   [let fill [lambda [i u64 off u64]
     [try [< i n] out]
     [let end [utf8-safe-cut raw off max-bytes]]
-    [put out i [node :event event-id :start off :end end :text [cast [b-slice raw off end] text]]]
+    [put out i [node :event event-id :start off :end end :text [b-slice raw off end]]]
     [fill [+ i 1] end]
     [list Page]]]
   [if [= total 0] out [fill 0 0]]
@@ -78,21 +77,12 @@
   [+ [repeat [len t-b] 0.0 f64] [m-scale t-a [decay n-b 1.0]] t-b]
   VecF]]
 
-[let concat-vec [lambda [a VecF b VecF]
-  [let na [len a]]
-  [let nb [len b]]
-  [let out [repeat [+ na nb] 0.0 f64]]
-  [copy out 0 a 0 na]
-  [copy out na b 0 nb]
-  out
-  VecF]]
-
 [let make-cue [lambda [e-cue VecF e-ctx VecF]
-  [norm-vec [concat-vec [m-scale e-cue SQRT-07] [m-scale e-ctx SQRT-03]]]
+  [norm-vec [join [m-scale e-cue SQRT-07] [m-scale e-ctx SQRT-03]]]
   VecF]]
 
 [let make-outcome [lambda [e-traj VecF e-term VecF]
-  [norm-vec [concat-vec e-traj e-term]]
+  [norm-vec [join e-traj e-term]]
   VecF]]
 
 # Matrix-free duplex cross-covariance scoring:
@@ -170,8 +160,8 @@
         [let sv [get p "summary"]] [or [as-str sv] [ev :data]]
         [ev :data]]
     [ev :data]]]
-  [str "[" [format-int [ev :id]] ":" [ev :kind] "] " body "\n"]
-  text]]
+  [join "[" [format-int [ev :id]] ":" [ev :kind] "] " body "\n"]
+  bytes]]
 
 [let project-branch [lambda [st Store branch-id i64 max-events i64 max-bytes u64]
   [let evs [[store :branch-events] st branch-id max-events]]
@@ -185,7 +175,7 @@
     [find-cut [+ i 1] next-cut]
     i64]]
   [let cutoff [find-cut 0 0]]
-  [let build [lambda [i u64 acc text ec i64 sc i64]
+  [let build [lambda [i u64 acc bytes ec i64 sc i64]
     [try [< i n] [node :text acc :events ec :summaries sc :bytes [len acc]]]
     [let ev [evs i]]
     [let k [ev :kind]]
@@ -193,15 +183,15 @@
     [try include [build [+ i 1] acc ec sc]]
     [let line [format-ev ev]]
     [if [<= [+ [len acc] [len line]] max-bytes]
-      [build [+ i 1] [str acc line] [+ ec 1] [if [= k "summary"] [+ sc 1] sc]]
+      [build [+ i 1] [join acc line] [+ ec 1] [if [= k "summary"] [+ sc 1] sc]]
       [node :text acc :events ec :summaries sc :bytes [len acc]]]
     Proj]]
   [build 0 "" 0 0]
   Proj]]
 
-[let summarize-branch [lambda [st Store branch-id i64 upto-id i64 summary-text text mode text]
+[let summarize-branch [lambda [st Store branch-id i64 upto-id i64 summary-text bytes mode bytes]
   [let tip [[store :branch-tip] st branch-id]]
-  [let data [str "{\"summary\":" [or [stringify [jstr summary-text]] "\"\""] ",\"mode\":" [or [stringify [jstr mode]] "\"replace\""] "}"]]
+  [let data [join "{\"summary\":" [or [stringify [jstr summary-text]] "\"\""] ",\"mode\":" [or [stringify [jstr mode]] "\"replace\""] "}"]]
   [[store :append] st tip nil branch-id upto-id "summary" nil data false]
   ?i64]]
 

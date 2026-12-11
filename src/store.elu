@@ -3,10 +3,9 @@
 [let sql [import :pkg :sqlite]]
 [let [:Val :Row :no-params :at :as-int :as-text :as-blob :int-or :text-or :blob-or :opt-int :opt-text] sql]
 
-[type Bytes  [list u8]]
-[type Store  [node :db handle :base ?text]]
-[type EvRow  [node :id i64 :previous ?i64 :parent ?i64 :branch ?i64 :memory ?i64 :kind text :key ?text :data text]]
-[type WorldR [node :name text :generation i64 :image Bytes]]
+[type Store  [node :db handle :base ?bytes]]
+[type EvRow  [node :id i64 :previous ?i64 :parent ?i64 :branch ?i64 :memory ?i64 :kind bytes :key ?bytes :data bytes]]
+[type WorldR [node :name bytes :generation i64 :image bytes]]
 
 [let empty-ev [lambda [] [node :id 0 :previous nil :parent nil :branch nil :memory nil :kind "" :key nil :data "{}"] EvRow]]
 
@@ -33,22 +32,22 @@
   [loop 0]
   [list EvRow]]]
 
-[let query-events [lambda [st Store q text ps [list Val]]
+[let query-events [lambda [st Store q bytes ps [list Val]]
   [let res [[sql :all] [st :db] q ps]]
   [if [res :ok] [rows-to-events [res :rows]] [list EvRow]]
   [list EvRow]]]
 
-:open [lambda [db-path text base ?text schema-path text]
+:open [lambda [db-path bytes base ?bytes schema-path bytes]
   [let db [[[sql :open] db-path] :db]]
   [[sql :exec] db "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"]
   [[sql :exec] db [[fs :read] schema-path]]
   [if [let b base]
-    [[[sql :run] db "ATTACH DATABASE ? AS base" [list [Val :text [str "file:" b "?mode=ro"]]]] :ok]
+    [[[sql :run] db "ATTACH DATABASE ? AS base" [list [Val :text [join "file:" b "?mode=ro"]]]] :ok]
     true]
   [node :db db :base base]
   Store]
 
-:exec-ddl [lambda [st Store q text]
+:exec-ddl [lambda [st Store q bytes]
   [[[sql :exec] [st :db] q] :ok]
   bool]
 
@@ -59,7 +58,7 @@
   [row-to-event r]
   ?EvRow]
 
-:find-by-kind-key [lambda [st Store kind text key text]
+:find-by-kind-key [lambda [st Store kind bytes key bytes]
   [let r [try [[sql :get] [st :db]
     "SELECT id,previous,parent,branch,memory,kind,key,data FROM event WHERE kind = ? AND key = ? LIMIT 1"
     [list [Val :text kind] [Val :text key]]]]]
@@ -90,7 +89,7 @@
     [list [Val :int branch-id]]]]
   ?i64]
 
-:append [lambda [st Store prev ?i64 parent ?i64 branch ?i64 mem ?i64 kind text key ?text data text is-pending bool]
+:append [lambda [st Store prev ?i64 parent ?i64 branch ?i64 mem ?i64 kind bytes key ?bytes data bytes is-pending bool]
   [let db [st :db]]
   [let id-box [list [cast 0 i64]]]
   [let ok [[sql :tx-immediate] db [lambda []
@@ -117,7 +116,7 @@
   [and [r :ok] [= [r :changes] 1]]
   bool]
 
-:settle [lambda [st Store id i64 branch ?i64 mem ?i64 receipt-data text world-name ?text world-gen ?i64 world-img ?Bytes]
+:settle [lambda [st Store id i64 branch ?i64 mem ?i64 receipt-data bytes world-name ?bytes world-gen ?i64 world-img ?bytes]
   [let db [st :db]]
   [let id-box [list [cast 0 i64]]]
   [let cas-world [lambda []
@@ -142,7 +141,7 @@
   ?i64]
 
 :world [node
-  :get [lambda [st Store name text]
+  :get [lambda [st Store name bytes]
     [let r [try [[sql :get] [st :db]
       "SELECT name,generation,image FROM world WHERE name = ?"
       [list [Val :text name]]]]]
@@ -151,19 +150,19 @@
       :generation [int-or  [at r 1] 0]
       :image      [blob-or [at r 2] [list u8]]]
     ?WorldR]
-  :init [lambda [st Store name text img Bytes]
+  :init [lambda [st Store name bytes img bytes]
     [[sql :run] [st :db]
       "INSERT OR IGNORE INTO world(name,generation,image) VALUES(?,0,?)"
       [list [Val :text name] [Val :blob img]]]
     nil
     void]
-  :cas [lambda [st Store name text expected-gen i64 next-img Bytes]
+  :cas [lambda [st Store name bytes expected-gen i64 next-img bytes]
     [let r [[sql :run] [st :db]
       "UPDATE world SET generation = generation + 1, image = ? WHERE name = ? AND generation = ?"
       [list [Val :blob next-img] [Val :text name] [Val :int expected-gen]]]]
     [and [r :ok] [= [r :changes] 1]]
     bool]
-  :reset [lambda [st Store name text img Bytes]
+  :reset [lambda [st Store name bytes img bytes]
     [[sql :run] [st :db]
       "INSERT OR REPLACE INTO world(name,generation,image) VALUES(?,0,?)"
       [list [Val :text name] [Val :blob img]]]
@@ -171,11 +170,11 @@
     void]]
 
 :cache [node
-  :get [lambda [st Store key text]
+  :get [lambda [st Store key bytes]
     [let r [try [[sql :get] [st :db] "SELECT value FROM cache WHERE key = ?" [list [Val :text key]]]]]
     [as-blob [at r 0]]
-    ?Bytes]
-  :put [lambda [st Store key text val Bytes]
+    ?bytes]
+  :put [lambda [st Store key bytes val bytes]
     [[sql :run] [st :db]
       "INSERT OR REPLACE INTO cache(key,value) VALUES(?,?)"
       [list [Val :text key] [Val :blob val]]]

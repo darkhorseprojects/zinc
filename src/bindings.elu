@@ -10,39 +10,39 @@
 [let store [import :file "store.elu"]]
 [let [:Store] store]
 
-[type Grant [node :fs-prefixes [list text] :allow-proc bool :imports [list text]]]
-[type BRes  [node :ok bool :val Value :chunks [list MediaChunk] :err ?text :durable bool]]
+[type Grant [node :fs-prefixes [list bytes] :allow-proc bool :imports [list bytes]]]
+[type BRes  [node :ok bool :val Value :chunks [list MediaChunk] :err ?bytes :durable bool]]
 
-[let fail-b [lambda [msg text dur bool]
+[let fail-b [lambda [msg bytes dur bool]
   [node :ok false :val [null] :chunks [list MediaChunk] :err msg :durable dur]
   BRes]]
 
-[let path-allowed [lambda [prefixes [list text] path text i u64]
+[let path-allowed [lambda [prefixes [list bytes] path bytes i u64]
   [if [>= i [len prefixes]] false
       [starts-with path [prefixes i]] true
       [path-allowed prefixes path [+ i 1]]]
   bool]]
 
-[let has-import [lambda [imps [list text] name text i u64]
+[let has-import [lambda [imps [list bytes] name bytes i u64]
   [if [>= i [len imps]] false
       [= [imps i] name] true
       [has-import imps name [+ i 1]]]
   bool]]
 
-[let is-effect-op [lambda [op text]
+[let is-effect-op [lambda [op bytes]
   [or [= op "fs/write"] [= op "fs/remove"] [= op "process/run"] [= op "http/request"]
       [= op "time/now"] [= op "random/bytes"] [starts-with op "import/"]]
   bool]]
 
 # Invoke a granted PA import via Ctx :invoke (symmetric reverse-call with input & output chunks)
-[let call-pa-import [lambda [invoke [fn [text ?Value [list MediaChunk]] CapRes] name text args ?Value in-chunks [list MediaChunk]]
+[let call-pa-import [lambda [invoke [fn [bytes ?Value [list MediaChunk]] CapRes] name bytes args ?Value in-chunks [list MediaChunk]]
   [let cr [invoke name args in-chunks]]
   [if [cr :ok]
     [node :ok true :val [or [cr :val] [null]] :chunks [cr :chunks] :err nil :durable true]
     [fail-b [if [let e [cr :err]] [or [as-str e] [or [stringify e] "capability error"]] "capability error"] true]]
   BRes]]
 
-[let perform [lambda [grant Grant op text args Value in-chunks [list MediaChunk] invoke [fn [text ?Value [list MediaChunk]] CapRes]]
+[let perform [lambda [grant Grant op bytes args Value in-chunks [list MediaChunk] invoke [fn [bytes ?Value [list MediaChunk]] CapRes]]
   [let do-fs-read [lambda []
     [let pv [try [get args "path"] [fail-b "fs/read missing path" false]]]
     [let p [try [as-str pv] [fail-b "fs/read missing path string" false]]]
@@ -72,14 +72,14 @@
   BRes]]
 
 # Perform a binding while recording durable effect + receipt events in the store
-[let perform-durable [lambda [st Store parent-id i64 branch-id i64 grant Grant op text args Value in-chunks [list MediaChunk] invoke [fn [text ?Value [list MediaChunk]] CapRes]]
-  [let edata [str "{\"op\":" [or [stringify [jstr op]] "\"\""] ",\"args\":" [or [stringify args] "{}"] "}"]]
+[let perform-durable [lambda [st Store parent-id i64 branch-id i64 grant Grant op bytes args Value in-chunks [list MediaChunk] invoke [fn [bytes ?Value [list MediaChunk]] CapRes]]
+  [let edata [join "{\"op\":" [or [stringify [jstr op]] "\"\""] ",\"args\":" [or [stringify args] "{}"] "}"]]
   [let eid [[store :append] st nil parent-id branch-id nil "effect" nil edata true]]
   [let res [perform grant op args in-chunks invoke]]
   [let id [try eid res]]
   [let rdata [if [res :ok]
-    [str "{\"status\":\"ok\",\"value\":" [or [stringify [res :val]] "null"] "}"]
-    [str "{\"status\":\"error\",\"error\":" [or [stringify [jstr [or [res :err] "failed"]]] "\"failed\""] "}"]]]
+    [join "{\"status\":\"ok\",\"value\":" [or [stringify [res :val]] "null"] "}"]
+    [join "{\"status\":\"error\",\"error\":" [or [stringify [jstr [or [res :err] "failed"]]] "\"failed\""] "}"]]]
   [[store :settle] st id branch-id nil rdata nil nil nil]
   res
   BRes]]

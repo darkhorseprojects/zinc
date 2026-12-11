@@ -3,9 +3,9 @@
 [let [:get :as-str :as-num :as-bool :as-arr :Value] json]
 
 [type Config [node
-  :authority text
-  :conversation text
-  :world text
+  :authority bytes
+  :conversation bytes
+  :world bytes
   :rounds i64
   :context-percent i64
   :path ?i64
@@ -17,71 +17,71 @@
   :rewind bool
   :history-records i64
   :image-bytes i64
-  :publish [list text]
-  :chat-model ?text
-  :chat-thinking text
-  :summary-model ?text
-  :summary-thinking text
-  :rerank-model ?text]]
+  :publish [list bytes]
+  :chat-model ?bytes
+  :chat-thinking bytes
+  :summary-model ?bytes
+  :summary-thinking bytes
+  :rerank-model ?bytes]]
 
-[type ParseRes [node :ok bool :cfg ?Config :err ?text]]
+[type ParseRes [node :ok bool :cfg ?Config :err ?bytes]]
 
 [let default-publish [lambda []
   [list "reasoning" "response" "tool-call" "tool-result" "diagnostic"]
-  [list text]]]
+  [list bytes]]]
 
-[let j-str [lambda [v ?Value k text def text]
+[let j-str [lambda [v ?Value k bytes def bytes]
   [let root [try v def]]
   [let fv [try [get root k] def]]
   [or [as-str fv] def]
-  text]]
+  bytes]]
 
-[let j-opt-str [lambda [v ?Value k text]
+[let j-opt-str [lambda [v ?Value k bytes]
   [let root [try v]]
   [let fv [try [get root k]]]
   [as-str fv]
-  ?text]]
+  ?bytes]]
 
-[let j-i64 [lambda [v ?Value k text def i64]
+[let j-i64 [lambda [v ?Value k bytes def i64]
   [let root [try v def]]
   [let fv [try [get root k] def]]
   [if [let n [as-num fv]] [cast n i64] def]
   i64]]
 
-[let j-opt-i64 [lambda [v ?Value k text]
+[let j-opt-i64 [lambda [v ?Value k bytes]
   [let root [try v]]
   [let fv [try [get root k]]]
   [cast [try [as-num fv]] i64]
   ?i64]]
 
-[let j-bool [lambda [v ?Value k text def bool]
+[let j-bool [lambda [v ?Value k bytes def bool]
   [let root [try v def]]
   [let fv [try [get root k] def]]
   [or [as-bool fv] def]
   bool]]
 
-[let j-sub [lambda [v ?Value k text]
+[let j-sub [lambda [v ?Value k bytes]
   [let root [try v]]
   [get root k]
   ?Value]]
 
-[let j-str-list [lambda [v ?Value k text def [list text]]
+[let j-str-list [lambda [v ?Value k bytes def [list bytes]]
   [let root [try v def]]
   [let fv [try [get root k] def]]
   [let arr [try [as-arr fv] def]]
   [let n [len arr]]
-  [let out [repeat n "" text]]
+  [let out [repeat n "" bytes]]
   [let loop [lambda [i u64 count u64]
-    [try [< i n] [copy [repeat count "" text] 0 out 0 count]]
+    [try [< i n] [copy [repeat count "" bytes] 0 out 0 count]]
     [if [let s [as-str [cast [arr i] Value]]]
-      [[lambda [] [put out count s] [loop [+ i 1] [+ count 1]] [list text]]]
+      [[lambda [] [put out count s] [loop [+ i 1] [+ count 1]] [list bytes]]]
       [loop [+ i 1] count]]
-    [list text]]]
+    [list bytes]]]
   [loop 0 0]
-  [list text]]]
+  [list bytes]]]
 
 :parse [lambda [v ?Value]
-  [let fail-p [lambda [msg text] [node :ok false :cfg nil :err msg] ParseRes]]
+  [let fail-p [lambda [msg bytes] [node :ok false :cfg nil :err msg] ParseRes]]
   [let rounds [j-i64 v "rounds" 128]]
   [try [>= rounds 1] [fail-p "invalid rounds: must be >= 1"]]
   [let ctx-pct [j-i64 v "context-percent" 50]]
@@ -126,9 +126,9 @@
 
 :schema-json [lambda []
   `{"type":"object","properties":{"authority":{"type":"string","default":"default","description":"Policy authority scope"},"conversation":{"type":"string","default":"default","description":"Conversation or channel identifier"},"world":{"type":"string","default":"default","description":"Active execution world name"},"rounds":{"type":"integer","minimum":1,"default":128,"description":"Maximum model rounds"},"context-percent":{"type":"integer","minimum":1,"maximum":100,"default":50,"description":"Shared memory allowance"},"path":{"type":"integer","description":"Continue an exact path"},"from":{"type":"integer","description":"Fork an exact event"},"memory":{"type":"integer","description":"Select exact memory"},"queue":{"type":"boolean","default":false,"description":"Queue on a busy path"},"temporary":{"type":"boolean","default":false,"description":"Use RAM only"},"inspect":{"type":"boolean","default":false,"description":"Allow event inspection"},"rewind":{"type":"boolean","default":false,"description":"Allow path rewind"},"history-records":{"type":"integer","minimum":1,"default":1024,"description":"Maximum history records"},"image-bytes":{"type":"integer","minimum":0,"default":4194304,"description":"Maximum image attachment bytes"},"publish":{"type":"array","items":{"type":"string","enum":["reasoning","response","tool-call","tool-result","diagnostic"]},"default":["reasoning","response","tool-call","tool-result","diagnostic"],"description":"Event kinds streamed to the caller"},"chat":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"},"thinking":{"type":"string","minLength":1,"default":"default","description":"Reasoning effort"}}},"summary":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"},"thinking":{"type":"string","minLength":1,"default":"default","description":"Reasoning effort"}}},"rerank":{"type":"object","properties":{"model":{"type":"string","minLength":1,"description":"Provider:model reference"}}}}}`
-  text]
+  bytes]
 
-:cmd-schema [lambda [name text]
+:cmd-schema [lambda [name bytes]
   [match name
     "models"           `{"type":"object","properties":{}}`
     "world"            `{"type":"object","properties":{"code":{"type":"string","description":"Expression to evaluate"},"world":{"type":"string","default":"default","description":"World name"}},"required":["code"]}`
@@ -140,4 +140,4 @@
     "memory-summarize" `{"type":"object","properties":{"text":{"type":"string","minLength":1,"description":"Summary text"},"mode":{"type":"string","default":"replace","description":"Summary mode (replace or append)"},"authority":{"type":"string","default":"default","description":"Policy authority scope"},"conversation":{"type":"string","default":"default","description":"Conversation identifier"}},"required":["text"]}`
     "resume"           `{"type":"object","properties":{"world":{"type":"string","default":"default","description":"World name"}}}`
     else               `{"type":"object","properties":{}}`]
-  text]
+  bytes]

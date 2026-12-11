@@ -3,31 +3,30 @@
 [let store [import :file "store.elu"]]
 [let [:Store :WorldR] store]
 
-[type Bytes      [list u8]]
 [type WorldSt    [node :bindings any :rev u64]]
 [type WorldHooks [node
-  :self         [fn [text] i64]
-  :self-result  [fn [i64] text]
+  :self         [fn [bytes] i64]
+  :self-result  [fn [i64] bytes]
   :self-cancel  [fn [i64] bool]
   :world-rewind [fn [i64] bool]
-  :imports      [list text]]]
-[type EvalRes    [node :ok bool :val any :env ?WorldSt :image ?Bytes :out text :err ?text]]
+  :imports      [list bytes]]]
+[type EvalRes    [node :ok bool :val any :env ?WorldSt :image ?bytes :out bytes :err ?bytes]]
 [type StepRes    [node :status symbol :val any]]
 
 [let default-hooks [lambda []
   [node
-    :self         [lambda [prompt text] [cast 0 i64] i64]
-    :self-result  [lambda [id i64] "" text]
+    :self         [lambda [prompt bytes] [cast 0 i64] i64]
+    :self-result  [lambda [id i64] "" bytes]
     :self-cancel  [lambda [id i64] false bool]
     :world-rewind [lambda [gen i64] false bool]
-    :imports      [list text]]
+    :imports      [list bytes]]
   WorldHooks]]
 
 [let empty-image [lambda []
   [view [node :bindings [cast nil any] :rev [cast 0 u64]]]
-  Bytes]]
+  bytes]]
 
-[let load-env [lambda [img Bytes]
+[let load-env [lambda [img bytes]
   [if [= [len img] 0] [node :bindings [cast nil any] :rev [cast 0 u64]] [restore img WorldSt]]
   WorldSt]]
 
@@ -40,11 +39,11 @@
   [loop 0]
   StepRes]]
 
-[let fail-eval [lambda [msg text]
+[let fail-eval [lambda [msg bytes]
   [node :ok false :val [cast nil any] :env nil :image nil :out "" :err msg]
   EvalRes]]
 
-[let eval-world-with [lambda [image Bytes code text hooks WorldHooks fuel u64 mem-bytes u64 quantum u64]
+[let eval-world-with [lambda [image bytes code bytes hooks WorldHooks fuel u64 mem-bytes u64 quantum u64]
   [let env0 [load-env image]]
   [let h [spawn code [node
     :world-env [cast env0 any]
@@ -57,33 +56,33 @@
         [let next-env [node :bindings v :rev [+ [env0 :rev] 1]]]
         [let next-img [view next-env]]
         [node :ok true :val v :env next-env :image next-img
-          :out [str "ok (rev=" [format-int [cast [next-env :rev] i64]] ")"] :err nil]
+          :out [join "ok (rev=" [format-int [cast [next-env :rev] i64]] ")"] :err nil]
         EvalRes]]
     :failed [fail-eval "sandbox execution failed"]
     else    [fail-eval "unexpected machine status"]]
   EvalRes]]
 
-[let eval-world [lambda [image Bytes code text fuel u64 mem-bytes u64 quantum u64]
+[let eval-world [lambda [image bytes code bytes fuel u64 mem-bytes u64 quantum u64]
   [eval-world-with image code [default-hooks] fuel mem-bytes quantum]
   EvalRes]]
 
-[let describe-world [lambda [name text gen i64 image Bytes]
+[let describe-world [lambda [name bytes gen i64 image bytes]
   [let env [load-env image]]
-  [str "world=" name " gen=" [format-int gen] " rev=" [format-int [cast [env :rev] i64]] " bytes=" [format-int [cast [len image] i64]]]
-  text]]
+  [join "world=" name " gen=" [format-int gen] " rev=" [format-int [cast [env :rev] i64]] " bytes=" [format-int [cast [len image] i64]]]
+  bytes]]
 
 [let describe-cached [lambda [st Store w WorldR]
-  [let ckey [str "world-desc:" [w :name] ":" [format-int [w :generation]]]]
+  [let ckey [join "world-desc:" [w :name] ":" [format-int [w :generation]]]]
   [if [let cached [[store :cache :get] st ckey]]
-    [cast cached text]
+    cached
     [[lambda []
       [let desc [describe-world [w :name] [w :generation] [w :image]]]
-      [[store :cache :put] st ckey [cast desc Bytes]]
+      [[store :cache :put] st ckey desc]
       desc
-      text]]]
-  text]]
+      bytes]]]
+  bytes]]
 
-[let eval-and-commit-with [lambda [st Store wname text code text hooks WorldHooks]
+[let eval-and-commit-with [lambda [st Store wname bytes code bytes hooks WorldHooks]
   [[store :world :init] st wname [empty-image]]
   [let w [try [[store :world :get] st wname] [fail-eval "world load failed"]]]
   [let er [eval-world-with [w :image] code hooks 500000 4194304 10000]]
@@ -95,7 +94,7 @@
     [fail-eval "world generation conflict (CAS failed)"]]
   EvalRes]]
 
-[let eval-and-commit [lambda [st Store wname text code text]
+[let eval-and-commit [lambda [st Store wname bytes code bytes]
   [eval-and-commit-with st wname code [default-hooks]]
   EvalRes]]
 
